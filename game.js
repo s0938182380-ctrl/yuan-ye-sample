@@ -1025,7 +1025,7 @@ function runAutotest(scene) {
   })();
 }
 
-new Phaser.Game({
+const game = new Phaser.Game({
   type: Phaser.CANVAS,
   parent: 'game',
   width: 960, height: 600,
@@ -1034,3 +1034,10 @@ new Phaser.Game({
   scene: [PlazaScene],
   fps: { target: 60 }
 });
+
+// v3.2：iOS 瀏覽器可視區變動時強制重算縮放，避免畫面被切掉（聖元實機回報）
+const __refreshScale = () => { try { game.scale.refresh(); } catch (e) {} };
+window.addEventListener('resize', __refreshScale);
+window.addEventListener('orientationchange', () => setTimeout(__refreshScale, 250));
+if (window.visualViewport) window.visualViewport.addEventListener('resize', __refreshScale);
+setTimeout(__refreshScale, 300); setTimeout(__refreshScale, 1200);
