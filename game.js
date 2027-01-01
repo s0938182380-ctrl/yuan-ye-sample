@@ -1,10 +1,15 @@
-/* 《原野新章》G1 可玩小樣張 v2（精緻化迭代）
- * 對照 v1 的三軸升級：畫面（AI 生成 A 管線風格素材取代程序幾何圖）、
- * 密度（細節層/背景層/NPC/粒子氛圍拉向概念圖）、手感（加速曲線/蓄力射箭/頓幀震屏/音效/塵土）。
- * 機制沿用 v1：8 方向／五動作／深度遮擋／拉弓命中，自動驗證逐項重跑。
- * 規格：VISUAL-SPEC v1.1 — 粉彩（明度≥70%、飽和≤45%）、陰影藍紫、頭身比 1:2、俯角 30°、
- *       主城核心 10×10 格中景物件 8 件（M-04 上限），細節層不計入中景上限。
- * 素材來源紀錄見 SAMPLE-REPORT-v2.md 附錄（media.image_gen，2027-01-01，洋紅色鍵去背）。
+/* 《原野新章》G1 可玩小樣張 v3（逐幀動畫／人群量體／第二地標）
+ * v3 只攻畫面三洞，手感機制照聖元定案標準原樣保留（加速/摩擦曲線、按住蓄力、頓幀＋震屏）：
+ *  洞1 逐幀動畫：骨骼式分件切片幀——把角色圖切成頭身帶＋左右腿帶，腿帶交替升降產生邁步幀
+ *      （走路每方向 4 幀、由同一基底圖切片生成，零閃爍零變形）；攻擊＝待弓→半拉→滿弓三段幀
+ *      ＋蓄力時箭矢上弦漸顯；NPC 待機 2 幀呼吸、路人/巡邏用走路幀真走動。
+ *  洞2 市集與人群：攤位 1→3（紅白棚原攤＋藍白棚藥水攤＋黃棚水果攤）、NPC 3→9
+ *      （靜態 7：騎士/治癒師/坐姿弓手/商人/教堂衛兵/賣花女孩/旅人；走動 2：巡邏衛兵/村民）。
+ *  洞3 第二地標＋地紋：教堂鐘樓（原創造型、與西側箭塔對角呼應）＋廣場同心圓環地紋（噴泉為心）
+ *      ＋十字路徑菱形指向紋。
+ * 規格：VISUAL-SPEC v1.1 — 粉彩（明度≥70%、飽和≤45%）、陰影藍紫、頭身比 1:2、俯角 30° 無地平線、
+ *       主城核心 10×10 格中景物件 8 件（M-04 上限不破：教堂/新攤位/NPC 皆置於核心外或細節層，見報告）。
+ * 素材來源紀錄見 SAMPLE-REPORT-v3.md 附錄（media.image_gen，2027-01-01/02，洋紅色鍵去背）。
  */
 'use strict';
 
@@ -35,9 +40,9 @@ class PlazaScene extends Phaser.Scene {
     // 測試包可由 window.ASSET_SRC 注入 data URI（沙箱 Chromium 擋 file:// 子資源時用）；正式開法走 assets/ 檔案
     if (window.ASSET_SRC) return;
     ['tile_stone0', 'tile_stone1', 'tile_grass0', 'tile_grass1', 'tile_grass2', 'tile_dirt0', 'tile_dirt1',
-     'fountain', 'tree', 'house', 'stall', 'tower', 'target', 'bunny',
+     'fountain', 'tree', 'house', 'stall', 'stall_blue', 'stall_yellow', 'tower', 'church', 'target', 'bunny',
      'char_front', 'char_side', 'char_back', 'char_shoot_front', 'char_shoot_side', 'char_sit',
-     'npc_knight', 'npc_healer',
+     'npc_knight', 'npc_healer', 'npc_merchant', 'npc_guard', 'npc_flower',
      'prop_lamp', 'prop_flowers', 'prop_crates', 'prop_fence', 'prop_sign', 'prop_bush', 'backdrop_far'
     ].forEach(k => this.load.image(k, 'assets/' + k + '.png'));
   }
@@ -59,6 +64,7 @@ class PlazaScene extends Phaser.Scene {
 
   initWorld() {
     this.makeFxTextures();
+    this.makeCharFrames();
     this.buildGround();
     this.buildBackdrop();
     this.buildObjects();
@@ -71,8 +77,9 @@ class PlazaScene extends Phaser.Scene {
     const worldW = WORLD_OX * 2 + 80, worldH = isoY(GRID_W - 1, GRID_H - 1) + 90;
     this.cameras.main.setBounds(-60, -190, worldW + 120, worldH + 280);
     this.cameras.main.startFollow(this.player, true, 0.12, 0.12);
-    window.__G2 = { scene: this, testLog };
-    window.__G1 = window.__G2;
+    window.__G3 = { scene: this, testLog };
+    window.__G2 = window.__G3;
+    window.__G1 = window.__G3;
     if (AUTOTEST) runAutotest(this);
   }
 
@@ -105,6 +112,87 @@ class PlazaScene extends Phaser.Scene {
     g.destroy();
   }
 
+  // ---------- 逐幀動畫：骨骼式分件切片幀（v3 洞1） ----------
+  // 走路幀：基底圖切成「頭身帶（0–70%）＋左腿帶＋右腿帶（70–100%，中線分半）」，
+  // 左右腿帶交替升降（±30/12 原圖 px ≈ 顯示 ±3.7/1.5px）產生邁步——同一張基底圖切片，
+  // 身份/臉/服裝零變形、不閃爍；幀序 0 中立→1 左邁→2 中立→3 右邁，與 bobPhase 步伐同步。
+  sliceWalk(base) {
+    const src = this.textures.get(base).getSourceImage();
+    const W = src.width, H = src.height;
+    const legY = Math.round(H * 0.70), midX = Math.round(W * 0.5);
+    const offs = [[0, 0], [-30, 12], [0, 0], [12, -30]];
+    const keys = [];
+    for (let i = 0; i < 4; i++) {
+      const key = `${base}_wf${i}`;
+      if (!this.textures.exists(key)) {
+        const ct = this.textures.createCanvas(key, W, H);
+        const c = ct.getContext();
+        c.clearRect(0, 0, W, H);
+        c.drawImage(src, 0, 0, W, legY, 0, 0, W, legY);
+        const [ld, rd] = offs[i];
+        c.drawImage(src, 0, legY, midX, H - legY, 0, legY + ld, midX, H - legY);
+        c.drawImage(src, midX, legY, W - midX, H - legY, midX, legY + rd, W - midX, H - legY);
+        ct.refresh();
+      }
+      keys.push(key);
+    }
+    return keys;
+  }
+  // 待機幀：f0 原圖、f1 整圖微下壓 0.9%（呼吸沉降），850ms 交替
+  sliceIdle(base) {
+    const src = this.textures.get(base).getSourceImage();
+    const W = src.width, H = src.height;
+    const keys = [];
+    [['if0', 0], ['if1', Math.max(4, Math.round(H * 0.009))]].forEach(([suf, dy]) => {
+      const key = `${base}_${suf}`;
+      if (!this.textures.exists(key)) {
+        const ct = this.textures.createCanvas(key, W, H);
+        const c = ct.getContext();
+        c.clearRect(0, 0, W, H);
+        c.drawImage(src, 0, 0, W, H, 0, dy, W, H - dy);
+        ct.refresh();
+      }
+      keys.push(key);
+    });
+    return keys;
+  }
+  // 攻擊幀：a1 半拉（整圖微壓縮 97%＋下沉）、a2 滿弓（原圖複本，蓄力頂點）
+  sliceShoot(base) {
+    const src = this.textures.get(base).getSourceImage();
+    const W = src.width, H = src.height;
+    const out = {};
+    const a1 = `${base}_a1`;
+    if (!this.textures.exists(a1)) {
+      const ct = this.textures.createCanvas(a1, W, H);
+      const c = ct.getContext();
+      c.clearRect(0, 0, W, H);
+      const dw = Math.round(W * 0.97);
+      c.drawImage(src, 0, 0, W, H, Math.round((W - dw) / 2), Math.round(H * 0.006), dw, Math.round(H * 0.994));
+      ct.refresh();
+    }
+    const a2 = `${base}_a2`;
+    if (!this.textures.exists(a2)) {
+      const ct = this.textures.createCanvas(a2, W, H);
+      const c = ct.getContext();
+      c.clearRect(0, 0, W, H);
+      c.drawImage(src, 0, 0);
+      ct.refresh();
+    }
+    out.a1 = a1; out.a2 = a2;
+    return out;
+  }
+  makeCharFrames() {
+    this.walkFrames = {}; this.idleFrames = {}; this.shootFrames = {};
+    const walkBases = ['char_front', 'char_side', 'char_back', 'npc_knight', 'npc_healer', 'npc_merchant', 'npc_guard', 'npc_flower'];
+    for (const b of walkBases) {
+      if (this.textures.exists(b)) { this.walkFrames[b] = this.sliceWalk(b); this.idleFrames[b] = this.sliceIdle(b); }
+    }
+    if (this.textures.exists('char_sit')) this.idleFrames['char_sit'] = this.sliceIdle('char_sit');
+    for (const b of ['char_shoot_side', 'char_shoot_front']) {
+      if (this.textures.exists(b)) this.shootFrames[b] = this.sliceShoot(b);
+    }
+  }
+
   // ---------- 地面：AI 紋理菱形磚（石板廣場／十字土路／西側靶場土場／草地） ----------
   buildGround() {
     let seed = 12345;
@@ -133,12 +221,36 @@ class PlazaScene extends Phaser.Scene {
       if (kinds[i % kinds.length] === 'leaf') d.setTint(0xF0D9A0);
       d.setScale(0.8 + rnd() * 0.5);
     }
-    // 樹/屋的藍紫蔭影貼地（模擬烤影氛圍）
+    // 樹/屋/教堂的藍紫蔭影貼地（模擬烤影氛圍）
     const shade = (gx, gy, w) => {
       const s = this.add.image(isoX(gx, gy) + 18, isoY(gx, gy) + 10, 'shadepatch').setDepth(-930);
       s.setDisplaySize(w, w * 0.31);
     };
-    shade(8, 6, 240); shade(14, 4, 260); shade(6, 4, 170);
+    shade(8, 6, 240); shade(14, 4, 260); shade(6, 4, 170); shade(19.5, 3.2, 300);
+    this.buildRings();
+  }
+
+  // ---------- 廣場圓環地紋（v3 洞3）：噴泉為心的同心圓磚紋＋十字指向菱紋 ----------
+  buildRings() {
+    const g = this.add.graphics().setDepth(-905);
+    const cx = isoX(11.5, 8), cy = isoY(11.5, 8) + 14;
+    // 同心圓環（等距投影：高 = 寬 × 0.5）
+    for (const [rx, wdt, col, al] of [[168, 13, 0xC4B294, 0.55], [248, 9, 0xC4B294, 0.45], [322, 13, 0xB9A888, 0.40]]) {
+      g.lineStyle(wdt, col, al); g.strokeEllipse(cx, cy, rx * 2, rx);
+    }
+    g.lineStyle(2.5, 0xD9B96A, 0.6); g.strokeEllipse(cx, cy, 336, 168);
+    // 中環 8 方位金色菱形鑲嵌
+    g.fillStyle(0xD9B96A, 0.55);
+    for (let i = 0; i < 8; i++) {
+      const a = i * Math.PI / 4, dx = Math.cos(a) * 248, dy = Math.sin(a) * 124;
+      g.fillPoints([{ x: cx + dx, y: cy + dy - 9 }, { x: cx + dx + 11, y: cy + dy }, { x: cx + dx, y: cy + dy + 9 }, { x: cx + dx - 11, y: cy + dy }], true);
+    }
+    // 十字路徑指向菱紋（往四個出口方向）
+    g.fillStyle(0xC4B294, 0.5);
+    for (const [gx, gy] of [[12.5, 5.3], [12.5, 11.8], [9.3, 8.5], [15.8, 8.5]]) {
+      const x = isoX(gx, gy), y = isoY(gx, gy);
+      g.fillPoints([{ x, y: y - 10 }, { x: x + 13, y }, { x, y: y + 10 }, { x: x - 13, y }], true);
+    }
   }
 
   buildBackdrop() {
@@ -146,7 +258,7 @@ class PlazaScene extends Phaser.Scene {
     bg.setDisplaySize(1560, 265);
   }
 
-  // ---------- 物件：中景 8 件（核心 10×10）＋地標/靶場（核心外）＋細節層 ----------
+  // ---------- 物件：中景 8 件（核心 10×10）＋地標/市集（核心外）＋細節層 ----------
   buildObjects() {
     this.obstacles = [];
     const place = (gx, gy, tex, dispW, opts = {}) => {
@@ -159,7 +271,7 @@ class PlazaScene extends Phaser.Scene {
       o.gridPos = [gx, gy];
       return o;
     };
-    // 核心 10×10（gx8–17 × gy4–13）中景 8 件，照 M-04 上限
+    // 核心 10×10（gx8–17 × gy4–13）中景 8 件，照 M-04 上限（v3 不動核心配額）
     this.fountain = place(11.5, 8, 'fountain', 232, { r: 62 });
     this.stall = place(16.5, 7, 'stall', 216, { r: 44 });
     this.tree = place(8, 6, 'tree', 228, { r: 20 });
@@ -168,8 +280,13 @@ class PlazaScene extends Phaser.Scene {
     place(15, 11.5, 'prop_lamp', 52, { r: 8 });
     place(10, 12.5, 'prop_flowers', 96);
     place(17, 10.5, 'prop_crates', 82, { r: 28 });
-    // 地標層（核心外）：箭塔——概念圖主地標
+    // 地標層（核心外）：箭塔（西）＋教堂鐘樓（東北）對角呼應——v3 洞3 第二地標
     this.tower = place(4, 6, 'tower', 138, { r: 40 });
+    this.church = place(20.8, 3.6, 'church', 300, { r: 95 });
+    // 市集層（核心外緣，不計核心中景配額）：藍白棚藥水攤（東）＋黃棚水果攤（西南）——v3 洞2
+    this.stallBlue = place(18.6, 9.8, 'stall_blue', 200, { r: 40 });
+    this.stallYellow = place(7.6, 12.4, 'stall_yellow', 196, { r: 40 });
+    this.stallCount = 3;
     // 靶場（西側土場）：獨立箭靶＝可射擊目標
     this.targetStand = place(5, 11, 'target', 122, { r: 16 });
     // 靶心座標經像素連通域分析校正（target 靶盤中心 ≈ 圖面 (0.46, 0.325)；stall 靶盤 ≈ (0.737, 0.527)）
@@ -200,31 +317,53 @@ class PlazaScene extends Phaser.Scene {
     }
   }
 
-  // ---------- NPC（細節層）：騎士/治癒師待機浮動＋名牌；樹下坐姿弓手 ----------
+  // ---------- NPC（細節層）：靜態 7 名（待機 2 幀呼吸）＋走動 2 名（走路幀巡邏/路人）＝9 名（v3 洞2） ----------
   buildNPCs() {
     this.npcs = [];
+    this.walkers = [];
+    const mkLabel = (x, y, name, depth) => this.add.text(x, y, name, {
+      fontFamily: 'sans-serif', fontSize: '11px', color: '#FFF9EE',
+      backgroundColor: 'rgba(70,58,90,0.55)', padding: { x: 5, y: 2 }
+    }).setOrigin(0.5, 1).setDepth(depth);
     const mk = (gx, gy, tex, dispH, name, opts = {}) => {
       const x = isoX(gx, gy), y = isoY(gx, gy) + 14;
-      const sh = this.add.image(x, y - 3, 'softshadow').setDepth(y - 2).setDisplaySize(52, 11).setAlpha(0.8);
+      this.add.image(x, y - 3, 'softshadow').setDepth(y - 2).setDisplaySize(52, 11).setAlpha(0.8);
       const s = this.add.image(x, y, tex).setOrigin(0.5, 1).setDepth(y);
       s.setScale(dispH / s.height);
       if (opts.flip) s.setFlipX(true);
-      const label = this.add.text(x, y - dispH - 14, name, {
-        fontFamily: 'sans-serif', fontSize: '11px', color: '#FFF9EE',
-        backgroundColor: 'rgba(70,58,90,0.55)', padding: { x: 5, y: 2 }
-      }).setOrigin(0.5, 1).setDepth(y + 4);
-      if (!opts.noBob) {
-        this.tweens.add({ targets: s, y: y - 3, duration: 1500 + Math.random() * 600, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
-        this.tweens.add({ targets: label, y: label.y - 3, duration: 1500, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
-      }
+      if (opts.tint) s.setTint(opts.tint);
+      const label = mkLabel(x, y - dispH - 14, name, y + 4);
       if (opts.r) this.obstacles.push({ x, y: y - 6, r: opts.r });
-      const npc = { sprite: s, label, x, y, name };
+      const npc = { sprite: s, label, x, y, name, baseTex: tex, dispH, flip: !!opts.flip, phase: Math.random() * 1700 };
       this.npcs.push(npc);
       return npc;
     };
+    // v2 既有 3 名
     this.npcKnight = mk(13.5, 10.5, 'npc_knight', 98, '見習騎士・萊恩', { r: 13 });
     this.npcHealer = mk(13.2, 6.8, 'npc_healer', 98, '治癒師・莉莉亞', { r: 13 });
-    mk(7.2, 8.2, 'char_sit', 84, '休息中的弓手', { noBob: true });
+    mk(7.2, 8.2, 'char_sit', 84, '休息中的弓手');
+    // v3 新增靜態 4 名：商人（藍棚攤前）/教堂衛兵/賣花女孩/旅人（騎士圖暖色調變體）
+    mk(18.5, 10.9, 'npc_merchant', 96, '商人・柯琳', { r: 13, flip: true });
+    mk(18.9, 6.6, 'npc_guard', 100, '衛兵・巴頓', { r: 13 });
+    mk(11.6, 13.3, 'npc_flower', 88, '賣花女孩・小葵', { r: 11 });
+    mk(15.9, 12.4, 'npc_knight', 98, '旅人・羅安', { r: 13, flip: true, tint: 0xFFE6C4 });
+    // 走動 NPC：巡邏衛兵（北側東西巡邏）＋村民（南緣穿越廣場）
+    const mkWalker = (tex, dispH, name, gx0, gy, gx1, speed, tint) => {
+      const x0 = isoX(gx0, gy), x1 = isoX(gx1, gy), y = isoY(gx0, gy) + 14;
+      // 注意：isoY 隨 gx 變，路徑以起訖兩點線性內插（等距斜線）
+      const y0 = isoY(gx0, gy) + 14, y1 = isoY(gx1, gy) + 14;
+      const shadow = this.add.image(x0, y0 - 2, 'softshadow').setDisplaySize(52, 11).setAlpha(0.8);
+      const s = this.add.image(x0, y0, tex).setOrigin(0.5, 1).setDepth(y0);
+      s.setScale(dispH / s.height);
+      if (tint) s.setTint(tint);
+      const label = mkLabel(x0, y0 - dispH - 14, name, y0 + 4);
+      const w = { sprite: s, label, shadow, x0, y0, x1, y1, t: Math.random(), speed, baseTex: tex, dispH, phase: Math.random() * 6, x: x0, y: y0, name };
+      w.len = Math.hypot(x1 - x0, y1 - y0);
+      this.walkers.push(w);
+      return w;
+    };
+    mkWalker('npc_guard', 100, '巡邏衛兵・歐文', 6, 5.0, 18, 52, null);
+    mkWalker('npc_merchant', 96, '村民・梅伊', 3, 15.2, 21, 46, 0xFFD9E8);
     // 治癒師法杖微光
     this.time.addEvent({
       delay: 2600, loop: true, callback: () => {
@@ -236,6 +375,40 @@ class PlazaScene extends Phaser.Scene {
         }
       }
     });
+  }
+
+  // NPC 幀更新：靜態待機 2 幀呼吸（850ms 交替）；走動者走路幀＋路徑往返
+  updateNPCs(time, dt) {
+    for (const n of this.npcs) {
+      const frames = this.idleFrames[n.baseTex];
+      if (!frames) continue;
+      const key = frames[Math.floor((time + n.phase) / 850) % 2];
+      if (n.sprite.texture.key !== key) {
+        n.sprite.setTexture(key);
+        n.sprite.setScale(n.dispH / n.sprite.texture.source[0].height);
+        if (n.flip) n.sprite.setFlipX(true);
+      }
+    }
+    for (const w of this.walkers) {
+      w.t += dt * w.speed / w.len;
+      const ph = w.t % 2, frac = ph < 1 ? ph : 2 - ph, sgn = ph < 1 ? 1 : -1;
+      w.x = w.x0 + (w.x1 - w.x0) * frac;
+      w.y = w.y0 + (w.y1 - w.y0) * frac;
+      w.sprite.setPosition(w.x, w.y); w.sprite.setDepth(w.y);
+      w.sprite.setFlipX(sgn < 0);
+      w.shadow.setPosition(w.x, w.y - 2).setDepth(w.y - 1);
+      w.label.setPosition(w.x, w.y - w.dispH - 14).setDepth(w.y + 4);
+      w.phase += dt * 9.5;
+      const frames = this.walkFrames[w.baseTex];
+      if (frames) {
+        const key = frames[Math.floor(w.phase / (Math.PI / 2)) % 4];
+        if (w.sprite.texture.key !== key) {
+          w.sprite.setTexture(key);
+          w.sprite.setScale(w.dispH / w.sprite.texture.source[0].height);
+          w.sprite.setFlipX(sgn < 0);
+        }
+      }
+    }
   }
 
   // ---------- 絨團兔（容器＋圖，跳躍移動） ----------
@@ -252,7 +425,7 @@ class PlazaScene extends Phaser.Scene {
     this.bunny.bodyY = 40; // 身體中心距基座高度（命中判定用）
   }
 
-  // ---------- 玩家（容器＋圖）：速度曲線/浮動/轉向緩動 ----------
+  // ---------- 玩家（容器＋圖）：速度曲線/浮動/轉向緩動（v2 定案手感，v3 不動） ----------
   buildPlayer() {
     const px = isoX(12, 12), py = isoY(12, 12) + 10;
     this.pShadow = this.add.image(px, py - 2, 'softshadow').setDisplaySize(54, 12);
@@ -266,6 +439,8 @@ class PlazaScene extends Phaser.Scene {
     this.shootCd = 0; this.hurtCd = 0; this.arrows = [];
     this.charge = null; this.freezeUntil = 0; this.stepSide = 1;
     this.chargeGfx = this.add.graphics().setDepth(9998);
+    // 蓄力上弦箭（v3）：蓄力中在弓前漸顯，放箭/取消即隱藏
+    this.chargeArrow = this.add.image(0, 0, 'arrow').setAlpha(0).setDepth(9997).setVisible(false);
   }
 
   setPose(kind) {
@@ -275,9 +450,52 @@ class PlazaScene extends Phaser.Scene {
     else { const m = POSE_MAP[kind][p.dir]; key = m[0]; flip = !!m[1]; }
     if (spr.texture.key !== key) spr.setTexture(key);
     spr.setFlipX(flip);
-    spr.setScale(POSE_H[key] / spr.texture.source[0].height);
+    const targetH = POSE_H[key] || 106;
+    spr.setScale(targetH / spr.texture.source[0].height);
     p.poseKind = kind;
   }
+
+  // 走路逐幀（v3）：依 bobPhase 步伐相位切換切片幀（4 幀/循環，與落塵步點同步）
+  applyWalkFrame() {
+    const p = this.player;
+    const base = POSE_MAP.idle[p.dir][0];
+    const frames = this.walkFrames[base];
+    if (!frames) return;
+    const key = frames[Math.floor(p.bobPhase / (Math.PI / 2)) % 4];
+    const spr = p.sprite;
+    if (spr.texture.key !== key) {
+      spr.setTexture(key);
+      spr.setFlipX(!!POSE_MAP.idle[p.dir][1]);
+      spr.setScale((POSE_H[base] || 106) / spr.texture.source[0].height);
+    }
+  }
+
+  // 蓄力逐幀（v3）：r<0.35 待弓（idle 姿）→ 0.35–0.85 半拉幀 a1 → ≥0.85 滿弓幀 a2；北向無拉弓圖沿用背姿
+  applyChargeFrame(r) {
+    const p = this.player, spr = p.sprite;
+    const shootBase = POSE_MAP.shoot[p.dir][0];
+    const fr = this.shootFrames[shootBase];
+    let key, flip = !!POSE_MAP.shoot[p.dir][1];
+    if (!fr) { key = shootBase; }
+    else if (r < 0.35) { key = POSE_MAP.idle[p.dir][0]; flip = !!POSE_MAP.idle[p.dir][1]; }
+    else if (r < 0.85) key = fr.a1;
+    else key = fr.a2;
+    if (spr.texture.key !== key) {
+      spr.setTexture(key);
+      spr.setScale((POSE_H[shootBase] || 106) / spr.texture.source[0].height);
+    }
+    spr.setFlipX(flip);
+    // 上弦箭：隨蓄力漸顯並微拉回
+    const v = DIR_VEC[p.dir];
+    const ca = this.chargeArrow;
+    ca.setVisible(true);
+    ca.setPosition(p.x + v[0] * (34 - 8 * r), p.y - 62 + v[1] * 10);
+    ca.setRotation(Math.atan2(v[1], v[0]));
+    ca.setAlpha(0.25 + 0.75 * r);
+    ca.setScale(0.75 + 0.35 * r);
+    ca.setDepth(p.y + 55);
+  }
+  hideChargeArrow() { if (this.chargeArrow) this.chargeArrow.setVisible(false); }
 
   // ---------- 氛圍粒子：飄落花瓣＋光塵 ----------
   buildAtmosphere() {
@@ -387,6 +605,7 @@ class PlazaScene extends Phaser.Scene {
     m.fillStyle(0xE9E2CE, 0.95); m.fillRect(mx(isoX(8, 13)), my(isoY(8, 4)), mx(isoX(17, 4)) - mx(isoX(8, 13)), my(isoY(17, 13)) - my(isoY(8, 4)));
     m.fillStyle(0x8FC48A, 1); m.fillCircle(mx(this.tree.x), my(this.tree.y), 3.5); m.fillCircle(mx(this.fountain.x), my(this.fountain.y), 3);
     m.fillStyle(0xD5A49C, 1); m.fillRect(mx(this.house.x) - 4, my(this.house.y) - 3, 8, 6); m.fillCircle(mx(this.targetCenter.x), my(this.targetCenter.y), 3);
+    m.fillStyle(0xC9A86A, 1); m.fillRect(mx(this.church.x) - 4, my(this.church.y) - 3, 8, 6);
     m.fillStyle(0xEFA9A0, 1); m.fillCircle(mx(this.bunny.x), my(this.bunny.y), 2.6);
     m.fillStyle(0xFFFFFF, 1); m.fillCircle(mx(this.player.x), my(this.player.y), 3.4);
     m.lineStyle(1.5, 0x5A4A5A, 1); m.strokeCircle(mx(this.player.x), my(this.player.y), 3.4);
@@ -447,7 +666,7 @@ class PlazaScene extends Phaser.Scene {
     if (this.time.now < this.hurtCd || p.state === 'sit') return;
     this.ensureAudio();
     this.hurtCd = this.time.now + 600;
-    if (this.charge) { this.charge = null; this.chargeGfx.clear(); }
+    if (this.charge) { this.charge = null; this.chargeGfx.clear(); this.hideChargeArrow(); }
     p.state = 'hurt';
     p.sprite.setTint(0xFF9A8A);
     this.sfxHurt();
@@ -460,13 +679,13 @@ class PlazaScene extends Phaser.Scene {
     });
   }
 
-  // ---------- 蓄力射箭 ----------
+  // ---------- 蓄力射箭（v2 定案：按住蓄力/放開擊發/箭速與傷害隨蓄力；v3 加逐幀拉弓） ----------
   startCharge() {
     const p = this.player;
     if (this.time.now < this.shootCd || p.state === 'sit' || p.state === 'hurt' || this.charge) return;
     this.charge = { t: 0, max: 0.65 };
     p.state = 'charge';
-    this.setPose('shoot');
+    this.applyChargeFrame(0);
   }
 
   releaseShot() {
@@ -474,7 +693,7 @@ class PlazaScene extends Phaser.Scene {
     if (!this.charge) return;
     const power = 0.45 + 0.55 * Math.min(1, this.charge.t / this.charge.max);
     testLog.charges.push(Math.round(power * 100) / 100);
-    this.charge = null; this.chargeGfx.clear();
+    this.charge = null; this.chargeGfx.clear(); this.hideChargeArrow();
     this.shootCd = this.time.now + 380;
     if (p.sp >= 3) p.sp -= 3;
     p.state = 'shoot';
@@ -587,9 +806,7 @@ class PlazaScene extends Phaser.Scene {
         const nd = ['E', 'SE', 'S', 'SW', 'W', 'NW', 'N', 'NE'][idx];
         if (nd !== p.dir) {
           p.dir = nd;
-          if (p.state === 'charge') this.setPose('shoot');
-          else if (p.poseKind !== 'idle') this.setPose('idle');
-          else this.setPose('idle'); // 方向變了也要換貼圖/鏡像
+          if (p.state !== 'charge') this.setPose('idle');
         }
       } else {
         const f = Math.max(0, 1 - FRICT * dt);
@@ -606,8 +823,8 @@ class PlazaScene extends Phaser.Scene {
       const spd = Math.hypot(p.vx, p.vy);
       const walking = spd > 22 && canMove;
       if (walking && p.state !== 'charge') p.state = 'walk';
-      else if (!walking && p.state === 'walk') p.state = 'idle';
-      // ---- 姿勢視覺：走路浮動＋步伐塵土＋轉向傾斜；待機呼吸
+      else if (!walking && p.state === 'walk') { p.state = 'idle'; this.setPose('idle'); }
+      // ---- 姿勢視覺：走路浮動＋步伐塵土＋轉向傾斜；待機呼吸（v2 手感保留，v3 疊加逐幀）
       const spr = p.sprite;
       if (walking || (p.state === 'charge' && spd > 10)) {
         p.bobPhase += dt * (7 + spd / 22);
@@ -616,6 +833,7 @@ class PlazaScene extends Phaser.Scene {
         spr.rotation = Math.sin(p.bobPhase) * 0.028;
         const stepNow = Math.sin(p.bobPhase) > 0 ? 1 : -1;
         if (stepNow !== p.stepSide) { p.stepSide = stepNow; this.dustPuff(p.x, p.y); if (spd > 90) this.sfxStep(); }
+        if (p.state !== 'charge') this.applyWalkFrame();
       } else if (p.state === 'idle') {
         spr.y = -Math.sin(time / 480) * 1.4;
         spr.rotation *= 0.8;
@@ -624,10 +842,11 @@ class PlazaScene extends Phaser.Scene {
       const targetLean = Phaser.Math.Clamp(p.vx / 2600, -0.05, 0.05);
       p.lean += (targetLean - p.lean) * Math.min(1, dt * 10);
       p.rotation = p.lean;
-      // ---- 蓄力
+      // ---- 蓄力（v3：逐幀拉弓＋上弦箭漸顯）
       if (this.charge) {
         this.charge.t += dt;
         const r = Math.min(1, this.charge.t / this.charge.max);
+        this.applyChargeFrame(r);
         const cg = this.chargeGfx; cg.clear(); cg.setDepth(p.y + 95);
         cg.fillStyle(0x4A3F55, 0.55); cg.fillRoundedRect(p.x - 23, p.y - 138, 46, 7, 3);
         cg.fillStyle(r >= 1 ? 0xFFC95E : 0x9AD67E, 1); cg.fillRoundedRect(p.x - 22, p.y - 137, 44 * r, 5, 2);
@@ -637,6 +856,8 @@ class PlazaScene extends Phaser.Scene {
           this.tweens.add({ targets: sp2, alpha: 0, scale: 0.05, duration: 220, onComplete: () => sp2.destroy() });
         }
       }
+      // ---- NPC 幀動畫
+      this.updateNPCs(time, dt);
       // ---- 絨團兔 AI
       const b = this.bunny;
       if (!b.dead && !b.frozen) {
@@ -707,7 +928,7 @@ class PlazaScene extends Phaser.Scene {
   }
 }
 
-// ---------- 自動驗證（?autotest=1）：四項機制 + 蓄力/頓幀/震屏儀器化檢查 ----------
+// ---------- 自動驗證（?autotest=1）：v2 五項 + v3 逐幀/人群/地標檢查 ----------
 function runAutotest(scene) {
   const R = { pass: {}, detail: {} };
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -724,24 +945,27 @@ function runAutotest(scene) {
       await wait(900);
       const p = scene.player;
       const EXPECT_TEX = { S: 'char_front', SE: 'char_front', SW: 'char_front', E: 'char_side', W: 'char_side', N: 'char_back', NE: 'char_back', NW: 'char_back' };
-      // ① 8 方向移動（加速曲線版：給 460ms）
+      // ① 8 方向移動（加速曲線版：給 460ms；v3 同步收集走路幀鍵）
       const moveRes = {};
+      const walkKeys = new Set();
       for (const dir of DIRS) {
         p.setPosition(isoX(12, 12), isoY(12, 12) + 10);
-        p.vx = 0; p.vy = 0; p.state = 'idle';
+        p.vx = 0; p.vy = 0; p.state = 'idle'; scene.setPose('idle');
         const sx = p.x, sy = p.y;
         scene.testInput = DIR_VEC[dir];
-        await wait(460);
+        for (let s = 0; s < 7; s++) { await wait(65); if (dir === 'S' || dir === 'E') walkKeys.add(p.sprite.texture.key); }
         scene.testInput = null;
         await wait(60);
         const dx = p.x - sx, dy = p.y - sy;
         const dot = dx * DIR_VEC[dir][0] + dy * DIR_VEC[dir][1];
-        moveRes[dir] = { disp: Math.round(Math.hypot(dx, dy)), dot: Math.round(dot), facing: p.dir, tex: p.sprite.texture.key };
-        moveRes[dir].ok = dot > 28 && p.dir === dir && p.sprite.texture.key === EXPECT_TEX[dir];
+        const tk = p.sprite.texture.key, base = EXPECT_TEX[dir];
+        moveRes[dir] = { disp: Math.round(Math.hypot(dx, dy)), dot: Math.round(dot), facing: p.dir, tex: tk };
+        moveRes[dir].ok = dot > 28 && p.dir === dir && (tk === base || tk.startsWith(base + '_wf'));
       }
       R.detail.move8 = moveRes;
       R.pass.move8 = Object.values(moveRes).every(v => v.ok);
-      // ② 五動作：idle/walk 紋理已於①涵蓋；sit/hurt/shoot 在此驗
+      R.detail.walkKeys = [...walkKeys];
+      // ② 五動作：idle/walk 紋理已於①涵蓋；sit/hurt/shoot 在此驗（v3 加蓄力幀序檢查）
       p.setPosition(isoX(12, 12), isoY(12, 12) + 10); p.dir = 'S'; p.state = 'idle'; scene.setPose('idle');
       scene.toggleSit(); await wait(160);
       const sitOn = p.state === 'sit' && p.sprite.texture.key === 'char_sit';
@@ -750,16 +974,17 @@ function runAutotest(scene) {
       const hp0 = p.hp;
       scene.tryHurt(); await wait(420);
       const hurtOk = p.hp !== hp0;
-      // shoot：蓄力姿勢 + 放箭實體
+      // shoot：蓄力幀序 待弓(char_side)→半拉(a1)＋蓄力計時＋放箭實體
       p.dir = 'E'; scene.setPose('idle');
-      scene.startCharge(); await wait(120);
-      const chargeTex = p.sprite.texture.key;
-      await wait(300);
+      scene.startCharge(); await wait(150);
+      const chargeKeyEarly = p.sprite.texture.key;
+      await wait(330);
+      const chargeKeyLate = p.sprite.texture.key;
       const chargeT = scene.charge ? scene.charge.t : -1;
       scene.releaseShot(); await wait(120);
       const arrowFlew = scene.arrows.length > 0 || testLog.charges.length > 0;
-      R.detail.actions = { sitOn, sitOff, hurtHpBefore: hp0, hurtHpAfter: p.hp, chargeTex, chargeT: Math.round(chargeT * 100) / 100, arrowFlew };
-      R.pass.actions5 = sitOn && sitOff && hurtOk && chargeTex === 'char_shoot_side' && chargeT > 0.25 && arrowFlew;
+      R.detail.actions = { sitOn, sitOff, hurtHpBefore: hp0, hurtHpAfter: p.hp, chargeKeyEarly, chargeKeyLate, chargeT: Math.round(chargeT * 100) / 100, arrowFlew };
+      R.pass.actions5 = sitOn && sitOff && hurtOk && chargeKeyEarly === 'char_side' && chargeKeyLate === 'char_shoot_side_a1' && chargeT > 0.25 && arrowFlew;
       // ③ 深度遮擋（大樹基座 Y 排序）
       p.setPosition(scene.tree.x, scene.tree.y - 80); await wait(130);
       const behindDepth = p.depth, treeDepth = scene.tree.depth;
@@ -783,6 +1008,15 @@ function runAutotest(scene) {
       R.detail.shooting = { targetHit, bunnyHit, dmgNumbers: testLog.dmgNumbers, sparks: testLog.sparks, hitstop: testLog.hitstop, shakes: testLog.shakes, hits: testLog.hits.map(h => h.kind), charges: testLog.charges };
       R.pass.shooting = targetHit && bunnyHit && testLog.dmgNumbers >= 2 && testLog.sparks >= 2;
       R.pass.feel = testLog.hitstop >= 2 && testLog.shakes >= 2 && testLog.charges.every(c => c > 0.8);
+      // ⑥ v3 逐幀動畫：走路幀鍵 ≥3 種（S/E 兩方向收集）＋NPC 待機幀存在
+      const npcIdleOk = scene.npcs.length > 0 && scene.npcs.every(n => !!scene.idleFrames[n.baseTex]);
+      R.detail.anim = { walkDistinct: walkKeys.size, walkKeys: [...walkKeys], npcIdleOk };
+      R.pass.animFrames = walkKeys.size >= 3 && npcIdleOk;
+      // ⑦ v3 人群/市集/地標：NPC 總數（靜態＋走動）、攤位數、教堂存在
+      const npcTotal = scene.npcs.length + scene.walkers.length;
+      R.detail.crowd = { npcStatic: scene.npcs.length, npcWalkers: scene.walkers.length, npcTotal, stallCount: scene.stallCount, church: !!scene.church, tower: !!scene.tower };
+      R.pass.crowd = npcTotal >= 9 && scene.stallCount === 3 && !!scene.church;
+      R.detail.fps = Math.round(scene.game.loop.actualFps);
     } catch (e) {
       R.pass.error = false; R.detail.error = String(e && e.stack || e);
     }
