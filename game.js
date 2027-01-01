@@ -616,17 +616,18 @@ class PlazaScene extends Phaser.Scene {
     this.joy = { active: false, id: null, bx: 0, by: 0, dx: 0, dy: 0 };
     this.joyGfx = this.add.graphics().setScrollFactor(0).setDepth(10001); ui.add(this.joyGfx);
     const W = this.scale.width, H = this.scale.height;
-    const mkBtn = (x, y, label, down, up) => {
-      const c = this.add.circle(x, y, 28, 0xFFF9EE, 0.78).setStrokeStyle(1.5, 0xB08968).setScrollFactor(0).setDepth(10001);
-      const t = this.add.text(x, y, label, { fontFamily: 'sans-serif', fontSize: '15px', color: '#5A4A5A', fontStyle: 'bold' }).setOrigin(0.5).setScrollFactor(0).setDepth(10002);
+    const mkBtn = (x, y, r, label, down, up) => {
+      const c = this.add.circle(x, y, r, 0xFFF9EE, 0.82).setStrokeStyle(2, 0xB08968).setScrollFactor(0).setDepth(10001);
+      const t = this.add.text(x, y, label, { fontFamily: 'sans-serif', fontSize: '19px', color: '#5A4A5A', fontStyle: 'bold' }).setOrigin(0.5).setScrollFactor(0).setDepth(10002);
       c.setInteractive();
       c.on('pointerdown', () => down());
       if (up) { c.on('pointerup', () => up()); c.on('pointerout', () => up()); }
       ui.add([c, t]); return c;
     };
-    mkBtn(W - 46, H - 128, '射', () => { this.ensureAudio(); this.startCharge(); }, () => this.releaseShot());
-    mkBtn(W - 112, H - 84, '坐', () => this.toggleSit());
-    mkBtn(W - 46, H - 196, '擊', () => this.tryHurt());
+    // v3.1：按鈕放大、離邊留白（聖元實機回報太小太貼邊）
+    mkBtn(W - 76, H - 118, 44, '射', () => { this.ensureAudio(); this.startCharge(); }, () => this.releaseShot());
+    mkBtn(W - 168, H - 66, 36, '坐', () => this.toggleSit());
+    mkBtn(W - 76, H - 224, 36, '擊', () => this.tryHurt());
     this.input.on('pointerdown', p => {
       this.ensureAudio();
       if (p.x < W * 0.45 && p.y > H * 0.4 && !this.joy.active) {
@@ -635,7 +636,7 @@ class PlazaScene extends Phaser.Scene {
     });
     this.input.on('pointermove', p => {
       if (this.joy.active && p.id === this.joy.id) {
-        let dx = (p.x - this.joy.bx) / 42, dy = (p.y - this.joy.by) / 42;
+        let dx = (p.x - this.joy.bx) / 54, dy = (p.y - this.joy.by) / 54;
         const len = Math.hypot(dx, dy); if (len > 1) { dx /= len; dy /= len; }
         this.joy.dx = dx; this.joy.dy = dy;
       }
@@ -920,9 +921,9 @@ class PlazaScene extends Phaser.Scene {
     this.pShadow.setPosition(p.x, p.y - 2).setDepth(p.y - 1);
     if (this.joy.active) {
       const jg = this.joyGfx; jg.clear();
-      jg.fillStyle(0xFFF9EE, 0.35); jg.fillCircle(this.joy.bx, this.joy.by, 46);
-      jg.lineStyle(2, 0xFFFFFF, 0.7); jg.strokeCircle(this.joy.bx, this.joy.by, 46);
-      jg.fillStyle(0xFFF9EE, 0.75); jg.fillCircle(this.joy.bx + this.joy.dx * 30, this.joy.by + this.joy.dy * 30, 20);
+      jg.fillStyle(0xFFF9EE, 0.35); jg.fillCircle(this.joy.bx, this.joy.by, 58);
+      jg.lineStyle(2, 0xFFFFFF, 0.7); jg.strokeCircle(this.joy.bx, this.joy.by, 58);
+      jg.fillStyle(0xFFF9EE, 0.75); jg.fillCircle(this.joy.bx + this.joy.dx * 38, this.joy.by + this.joy.dy * 38, 26);
     }
     if (time - (this.mmT || 0) > 200) { this.mmT = time; this.drawMinimap(); this.fpsText.setText(Math.round(this.game.loop.actualFps) + ' fps'); }
   }
