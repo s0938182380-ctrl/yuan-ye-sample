@@ -22,7 +22,10 @@
       zones: {
         plaza: { id: 'plaza', name: '聽鈴廣場' },
         market: { id: 'market', name: '鑄鐘匠巷' },
-        church: { id: 'church', name: '教堂' },
+        // P1-5：rect＝教堂區範圍（與 game.js plazaZoneAt 判定同值，P1-5 起改由本表供應）；
+        // officerSpot＝轉職官・賽門站位「相對錨點」（自 rect 左上角的格子偏移）——
+        // 站位只寫本表、game.js 讀表計算（擴圖包重排時只改本表，見 P1-REPORT-5 座標引用清單）
+        church: { id: 'church', name: '教堂', rect: { gx: [33, 45], gy: [2, 11] }, officerSpot: { dx: 6.5, dy: 5.5 } },
         range: { id: 'range', name: '風痕靶場' },
         residential: { id: 'residential', name: '住宅巷' },
         inn: { id: 'inn', name: '晚風客棧' },
