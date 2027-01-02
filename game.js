@@ -1,4 +1,12 @@
-/* 《原野新章》P1-4.6（蓄力三階差異化，2027-01-02）：聖元實機回報蓄力與點放
+/* 《原野新章》P1-4.7（找路包＋刺殼蟲專屬圖，2027-01-02）：聖元驗收第 3 項不過
+ *  ——「找不到其他分區在哪」。本版補：①五分區路牌（廣場四向出口＋往南門，
+ *  走近顯示區名浮標）；②城市地圖（「圖」鈕／M 鍵開啟全城示意圖：五分區名＋
+ *  主角位置點＋南門標示，開啟時鎖操作輸入、不暫停世界）；③晚風客棧實體化
+ *  （住宅巷民房改客棧：招牌＋門前燈籠，門前子區套用定版名）＋南門哨站標牌與
+ *  子區名——五個定版名在城內皆有落點，小地圖標題改隨所在分區切換（plazaZoneAt）；
+ *  ④刺殼蟲專屬圖 assets/spikebug.webp 入庫（同管線 AI 生成＋去背），monsters 表
+ *  移除兔紋理染色代用。細節見 P1-REPORT-4.7.md。
+ * 《原野新章》P1-4.6（蓄力三階差異化，2027-01-02）：聖元實機回報蓄力與點放
  *  「無差別」——診斷證實野外 ATTACK 指令原本不帶蓄力、reducer 傷害公式無 charge
  *  變數（蓄多久傷害都一樣），廣場本地結算則是連續 power 0.45–1.0（未蓄力被打
  *  45 折、隨機帶又寬，感受被淹沒）。本版改三階：階0 點放 ×1.0／階1 0.25–0.8s
@@ -308,7 +316,7 @@ class PlazaScene extends Phaser.Scene {
     // 測試包可由 window.ASSET_SRC 注入 data URI（沙箱 Chromium 擋 file:// 子資源時用）；正式開法走 assets/ 檔案
     if (window.ASSET_SRC) return;
     ['tile_stone0', 'tile_stone1', 'tile_grass0', 'tile_grass1', 'tile_grass2', 'tile_dirt0', 'tile_dirt1',
-     'fountain', 'tree', 'house', 'stall', 'stall_blue', 'stall_yellow', 'tower', 'church', 'target', 'bunny',
+     'fountain', 'tree', 'house', 'stall', 'stall_blue', 'stall_yellow', 'tower', 'church', 'target', 'bunny', 'spikebug',
      'char_front', 'char_side', 'char_back', 'char_shoot_front', 'char_shoot_side', 'char_sit',
      'npc_knight', 'npc_healer', 'npc_merchant', 'npc_guard', 'npc_flower',
      'prop_lamp', 'prop_flowers', 'prop_crates', 'prop_fence', 'prop_sign', 'prop_bush', 'backdrop_far'
@@ -340,11 +348,25 @@ class PlazaScene extends Phaser.Scene {
     this.buildObjects();
     this.buildNPCs();
     this.buildQuestProps();
+    this.buildSignposts();
     this.buildBunny();
     this.buildPlayer();
     this.buildAtmosphere();
     this.buildUI();
+    this.buildCityMap();
     this.bindInput();
+    // P1-4.7：野外死亡復活回城 → 系統訊息對話（B6：不扣經驗；耐久 −5% 為訊息預告，
+    // 耐久系統未實作、不扣任何物品——見 P1-REPORT-4.7）。flag 由 FieldScene.onPlayerDied 設定。
+    if (window.__YY_REVIVE_MSG) {
+      window.__YY_REVIVE_MSG = false;
+      this.time.delayedCall(600, () => {
+        if (this.dialogue) return;
+        this.startDialogue('系統', [
+          '你在風鈴原野倒下了……醒來時，人已經回到聽鈴廣場，傷勢也痊癒了。',
+          '【系統】死亡不扣經驗。裝備耐久 −5%。'
+        ], null, 'system');
+      });
+    }
     this.portalGracePending = true; // B1：入場寬限——第一個 update frame 起算 1.5 秒內不觸發任何傳送判定
     // v4 修1：鏡頭 bounds 貼合世界菱形＋北側遠景帶（舊版四周各露 60–190px 虛空）
     // P1-4：48×36 大地圖——bounds 照世界 bbox 推導（isoX 60..2684、isoY 70..1382，上下左右留邊）
@@ -518,7 +540,16 @@ class PlazaScene extends Phaser.Scene {
     this.stallCount = 3;
     // 住宅巷（南）：民房×2＋圍籬＋花圃（小葵的花圃邊）
     this.house = place(20, 28, 'house', 252, { r: 80 });
-    place(27.5, 32, 'house', 216, { r: 68 });
+    // P1-4.7：東側民房改為「晚風客棧」實體——門口招牌＋門前燈籠（燈柱代燈籠），
+    // 門前子區套用定版名（plazaZoneAt 的 inn 區）。碰撞半徑略收（68→56），
+    // 讓玩家能站到客棧門前讀到區名（原半徑會把人推到住宅巷南緣外）。
+    this.inn = place(27.5, 32, 'house', 216, { r: 56 });
+    this.makeBoard(this.inn.x - 6, this.inn.y - 128, window.YY_TABLES.maps.plaza.zones.inn.name, this.inn.y + 6, 15);
+    place(25.9, 32.7, 'prop_lamp', 46);
+    // P1-4.7：南門哨站標牌（南門傳送點東側）——木牌＋「南門哨站」招牌字，
+    // 傳送點周邊子區套用定版名（plazaZoneAt 的 gate 區）
+    place(26.4, 33.9, 'prop_sign', 58, { r: 8 });
+    this.makeBoard(isoX(26.4, 33.9), isoY(26.4, 33.9) - 52, window.YY_TABLES.maps.plaza.zones.gate.name, isoY(26.4, 33.9) + 6, 12);
     // 靶場（西側土場）：獨立箭靶＝可射擊目標
     this.targetStand = place(5, 25, 'target', 122, { r: 16 });
     // 靶心座標經像素連通域分析校正（target 靶盤中心 ≈ 圖面 (0.46, 0.325)；stall 靶盤 ≈ (0.737, 0.527)）
@@ -873,7 +904,9 @@ class PlazaScene extends Phaser.Scene {
       ui.add([gr, t, k]);
     }
     panel(this.scale.width - 142, 10, 132, 100);
-    ui.add(this.add.text(this.scale.width - 76, 16, window.YY_TABLES.maps.plaza.name, { fontFamily: 'sans-serif', fontSize: '11px', color: '#5A4A5A' }).setOrigin(0.5, 0)); // 地圖名讀 maps 表（命名集中管理）
+    // P1-4.7：小地圖標題改隨所在分區切換（updateZoneTitle 照 plazaZoneAt 更新；初始值＝地圖全名）
+    this.mapTitleText = this.add.text(this.scale.width - 76, 16, window.YY_TABLES.maps.plaza.name, { fontFamily: 'sans-serif', fontSize: '11px', color: '#5A4A5A' }).setOrigin(0.5, 0); // 地圖名讀 maps 表（命名集中管理）
+    ui.add(this.mapTitleText);
     // P1：任務追蹤（小地圖下方）。P1-3 附修3（吉兒複測：文字兩端被切）：Phaser 預設折行只斷空格，
     // 純 CJK 長句無空格 → 整行不折、溢出面板被切。改 useAdvancedWrap 逐字折行＋面板加高（58→74）容納折行。
     panel(this.scale.width - 142, 116, 132, 74);
@@ -887,9 +920,17 @@ class PlazaScene extends Phaser.Scene {
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
     // v4 修4：畫面內版本號常駐（吉兒要求防混版）；P1-3 附修2：改 P1-3＋加深色底——原白字在廣場淺色背景上看不見
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.6', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.7', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildTouchControls(ui);
+    // P1-4.7：城市地圖鈕（右側功能區、任務窗下方；手機可點，桌機另有 M 鍵）。
+    // 本人比照觸控鈕規格 setScrollFactor(0)（命中座標才正確）；登記進 touchBtns 供驗證定位。
+    const mb = this.add.circle(this.scale.width - 44, 224, 25, 0xFFF9EE, 0.88).setStrokeStyle(2, 0xB08968).setScrollFactor(0).setDepth(10001);
+    const mt = this.add.text(this.scale.width - 44, 224, '圖', { fontFamily: 'sans-serif', fontSize: '19px', fontStyle: 'bold', color: '#5A4A5A' }).setOrigin(0.5).setScrollFactor(0).setDepth(10002);
+    mb.setInteractive();
+    mb.on('pointerdown', () => this.toggleCityMap());
+    ui.add([mb, mt]);
+    this.touchBtns.map = mb;
   }
 
   drawBars() {
@@ -975,6 +1016,176 @@ class PlazaScene extends Phaser.Scene {
     this.obstacles.push({ x: wx, y: wy - 6, r: 10 });
     this.transitionCd = 0;
     this.moveSyncT = 0;
+  }
+
+  // ---------- P1-4.7：木招牌（客棧/哨站）＋分區路牌＋分區判定 ----------
+  // 木板＋奶油字的小招牌（掛牆/立牌上方共用）；回傳 container 方便測試定位
+  makeBoard(x, y, text, depth, fontSize = 13) {
+    const wdt = text.length * (fontSize + 3) + 22, hgt = fontSize + 16;
+    const g = this.add.graphics();
+    g.fillStyle(0x8A6642, 0.96); g.fillRoundedRect(x - wdt / 2, y - hgt / 2, wdt, hgt, 5);
+    g.lineStyle(2, 0xFFF3D0, 0.9); g.strokeRoundedRect(x - wdt / 2, y - hgt / 2, wdt, hgt, 5);
+    g.fillStyle(0x6E4F30, 1); g.fillRect(x - wdt / 2 + 5, y - 3, 4, 6); g.fillRect(x + wdt / 2 - 9, y - 3, 4, 6);
+    const t = this.add.text(x, y, text, {
+      fontFamily: 'sans-serif', fontSize: fontSize + 'px', fontStyle: 'bold', color: '#FFF6DC'
+    }).setOrigin(0.5);
+    const c = this.add.container(0, 0, [g, t]).setDepth(depth);
+    return c;
+  }
+  // 分區判定（格子座標 → zones 表條目）：子區（哨站/客棧門前）優先於所屬大區；
+  // 大道與未分區地帶一律歸聽鈴廣場（市中心）。小地圖標題與城市地圖共用本函數。
+  plazaZoneAt(gx, gy) {
+    const Z = window.YY_TABLES.maps.plaza.zones;
+    if (gx >= 21.5 && gx <= 26.5 && gy >= 33.2) return Z.gate;          // 南門哨站（傳送點周邊）
+    if (gx >= 25.2 && gx <= 29.8 && gy >= 32.6 && gy <= 34.85) return Z.inn; // 晚風客棧門前
+    if (gx >= 33 && gx <= 45 && gy >= 2 && gy <= 11) return Z.church;
+    if (gx >= 31 && gx <= 41 && gy >= 12 && gy <= 22) return Z.market;
+    if (gx >= 3 && gx <= 12 && gy >= 20 && gy <= 29) return Z.range;
+    if (gx >= 16 && gx <= 30 && gy >= 26 && gy <= 34) return Z.residential;
+    return Z.plaza;
+  }
+  updateZoneTitle() {
+    if (!this.mapTitleText || !this.player) return;
+    const [gx, gy] = worldToGrid(this.player.x, this.player.y);
+    const z = this.plazaZoneAt(gx, gy);
+    this.currentZone = z;
+    if (this._zoneId !== z.id) {
+      this._zoneId = z.id;
+      try { this.mapTitleText.setText('新章城・' + z.name); } catch (e) { /* B2 同型：文字未就緒留下輪 */ }
+    }
+  }
+  // 路牌：廣場四向出口＋往南門大道旁各一面（prop_sign 木牌），走近（切比雪夫 <2.2 格）
+  // 顯示「往 ○○」浮標（與 NPC「！」同款式，不開對話、不攔操作）
+  buildSignposts() {
+    const Z = window.YY_TABLES.maps.plaza.zones;
+    const defs = [
+      { gx: 18.3, gy: 16.4, zone: Z.range, label: '往 ' + Z.range.name },
+      { gx: 29.7, gy: 16.4, zone: Z.market, label: '往 ' + Z.market.name },
+      { gx: 30.4, gy: 12.0, zone: Z.church, label: '往 ' + Z.church.name },
+      { gx: 25.7, gy: 24.7, zone: Z.residential, label: '往 ' + Z.residential.name },
+      { gx: 25.7, gy: 30.6, zone: Z.gate, label: '往 ' + Z.gate.name }
+    ];
+    this.signposts = [];
+    for (const d of defs) {
+      const x = isoX(d.gx, d.gy), y = isoY(d.gx, d.gy) + 14;
+      const sh = this.add.image(x, y - 3, 'softshadow').setDepth(y - 2).setDisplaySize(50, 10).setAlpha(0.8);
+      const img = this.add.image(x, y, 'prop_sign').setOrigin(0.5, 1).setDepth(y);
+      img.setScale(56 / img.width);
+      this.obstacles.push({ x, y: y - 6, r: 8 });
+      this.signposts.push({ ...d, x, y });
+    }
+    this.signPrompt = this.add.text(0, 0, '', {
+      fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#FFF9EE',
+      backgroundColor: 'rgba(90,74,58,0.72)', padding: { x: 7, y: 3 }
+    }).setOrigin(0.5, 1).setDepth(9999).setVisible(false);
+    this.signPromptFor = null;
+  }
+  updateSignPrompt(time) {
+    if (!this.signPrompt || !this.player) return;
+    const [pgx, pgy] = worldToGrid(this.player.x, this.player.y);
+    let near = null;
+    for (const s of this.signposts) {
+      if (Math.max(Math.abs(pgx - s.gx), Math.abs(pgy - s.gy)) < 2.2) { near = s; break; }
+    }
+    if (!near) { this.signPrompt.setVisible(false); this.signPromptFor = null; return; }
+    if (this.signPromptFor !== near) {
+      this.signPromptFor = near;
+      try { this.signPrompt.setText(near.label); } catch (e) { /* 同 B2：留下輪 */ }
+    }
+    this.signPrompt.setPosition(near.x, near.y - 86 + Math.sin(time / 300) * 3).setVisible(true);
+  }
+
+  // ---------- P1-4.7：城市地圖（全城俯視示意圖） ----------
+  // 「圖」鈕（右側功能區）／M 鍵開啟；點任意處／Esc／M 關閉。開啟期間比照對話鎖定
+  // 操作輸入（移動/蓄力/坐下全鎖），但不暫停世界（NPC/水紋照常動）。
+  buildCityMap() {
+    const W = this.scale.width, H = this.scale.height;
+    const c = this.add.container(0, 0).setScrollFactor(0).setDepth(10100).setVisible(false);
+    const dim = this.add.rectangle(0, 0, W, H, 0x2E2A3A, 0.5).setOrigin(0, 0).setScrollFactor(0);
+    dim.setInteractive();
+    dim.on('pointerdown', () => { if (this.time.now - (this.mapOpenedAt || 0) > 300) this.closeCityMap(); });
+    const PW = 740, PH = 470, PX = W / 2 - PW / 2, PY = H / 2 - PH / 2;
+    const panel = this.add.graphics();
+    panel.fillStyle(0xFFF9EE, 0.97); panel.fillRoundedRect(PX, PY, PW, PH, 14);
+    panel.lineStyle(2.5, 0xB08968, 1); panel.strokeRoundedRect(PX, PY, PW, PH, 14);
+    panel.fillStyle(0xBFE3A8, 1); panel.fillRoundedRect(PX + 14, PY + 52, PW - 28, PH - 96, 10); // 草地底
+    // 格子 → 示意圖座標（等角投影縮放，與世界同向）
+    const proj = (gx, gy) => [W / 2 + (gx - gy - 6) * 7.0, PY + 66 + (gx + gy) * 3.5];
+    const poly = (gx0, gy0, gx1, gy1, color, alpha) => {
+      const pts = [proj(gx0, gy0), proj(gx1, gy0), proj(gx1, gy1), proj(gx0, gy1)]
+        .map(([x, y]) => ({ x, y }));
+      panel.fillStyle(color, alpha); panel.fillPoints(pts, true);
+      panel.lineStyle(1.5, 0x8A7A6A, 0.65); panel.strokePoints(pts, true);
+    };
+    poly(16, 26, 30, 34, 0xA8D89A, 0.9);   // 住宅巷（草）
+    poly(3, 20, 12, 29, 0xDCC9A3, 0.95);   // 靶場（土）
+    poly(31, 12, 41, 22, 0xDCC9A3, 0.95);  // 市集（土）
+    poly(19, 13, 29, 23, 0xE9E2CE, 1);     // 廣場（石板）
+    poly(33, 2, 45, 11, 0xE9E2CE, 1);      // 教堂（石板）
+    poly(25.2, 32.6, 29.8, 34.85, 0xC49A6C, 0.9); // 客棧門前子區
+    const Z = window.YY_TABLES.maps.plaza.zones;
+    const label = (gx, gy, str, size = 13, dx = 0, dy = 0) => {
+      const [x, y] = proj(gx, gy);
+      const t = this.add.text(x + dx, y + dy, str, {
+        fontFamily: 'sans-serif', fontSize: size + 'px', fontStyle: 'bold', color: '#5A4A5A',
+        backgroundColor: 'rgba(255,249,238,0.75)', padding: { x: 4, y: 1 }
+      }).setOrigin(0.5);
+      c.add(t); return t;
+    };
+    const title = this.add.text(W / 2, PY + 26, '新章城・全圖', {
+      fontFamily: 'sans-serif', fontSize: '19px', fontStyle: 'bold', color: '#5A4A5A'
+    }).setOrigin(0.5);
+    c.add([dim, panel, title]);
+    label(24, 18, Z.plaza.name, 14);
+    label(7.5, 24.5, Z.range.name);
+    label(36, 17, Z.market.name, 14);
+    label(39, 6.5, Z.church.name, 14);
+    // 南側三區在等角投影下沿同一對角線擠在一起，標籤加像素偏移分開（西/東/南）
+    label(20.5, 30.5, Z.residential.name, 13, -102, -8);
+    label(27.5, 31.3, Z.inn.name, 13, 86, -16);
+    label(22.6, 33.4, Z.gate.name, 12, -88, 20);
+    // 南門出口（傳送點）標示
+    const [gxp, gyp] = proj(24, 34.5);
+    const gateDot = this.add.circle(gxp, gyp, 6, 0x7FD4FF, 1).setStrokeStyle(2, 0x2E6E9E);
+    const gateTxt = this.add.text(gxp + 34, gyp + 14, '南門 → ' + window.YY_TABLES.maps.windbell_field.name, {
+      fontFamily: 'sans-serif', fontSize: '11px', fontStyle: 'bold', color: '#2E6E9E'
+    }).setOrigin(0.5, 0);
+    // 主角位置點（開啟時與每 200ms UI 節拍刷新）
+    this.cityMapDot = this.add.circle(0, 0, 6.5, 0xFFFFFF, 1).setStrokeStyle(2.5, 0xE2705F);
+    const youTxt = this.add.text(0, 0, '你在這裡', {
+      fontFamily: 'sans-serif', fontSize: '10px', fontStyle: 'bold', color: '#E2705F'
+    }).setOrigin(0.5, 1);
+    this.cityMapYouTxt = youTxt;
+    const hint = this.add.text(W / 2, PY + PH - 24, '點任意處或按 M / Esc 關閉', {
+      fontFamily: 'sans-serif', fontSize: '12px', color: '#8A7A6A'
+    }).setOrigin(0.5);
+    c.add([gateDot, gateTxt, this.cityMapDot, youTxt, hint]);
+    this.cityMapBox = c;
+    this.cityMapProj = proj;
+    this.mapOpen = false;
+  }
+  refreshCityMapDot() {
+    if (!this.cityMapDot || !this.player) return;
+    const [gx, gy] = worldToGrid(this.player.x, this.player.y);
+    const [x, y] = this.cityMapProj(gx, gy);
+    this.cityMapDot.setPosition(x, y);
+    if (this.cityMapYouTxt) this.cityMapYouTxt.setPosition(x, y - 10);
+  }
+  openCityMap() {
+    if (!this.cityMapBox) this.buildCityMap();
+    if (this.charge) { this.charge = null; this.chargeGfx.clear(); this.hideChargeArrow(); }
+    this.player.vx = 0; this.player.vy = 0;
+    this.mapOpen = true;
+    this.mapOpenedAt = this.time.now;
+    this.cityMapBox.setVisible(true);
+    this.refreshCityMapDot();
+  }
+  closeCityMap() {
+    this.mapOpen = false;
+    if (this.cityMapBox) this.cityMapBox.setVisible(false);
+  }
+  toggleCityMap() {
+    if (this.mapOpen) this.closeCityMap(); else this.openCityMap();
   }
 
   // ---------- P1-2 修A：對話框（點任意處推進／X 隨時關閉／走完才觸發完成；文案照拾壹 #1187 要點） ----------
@@ -1138,6 +1349,9 @@ class PlazaScene extends Phaser.Scene {
     };
     this.input.on('pointerdown', p => {
       this.ensureAudio();
+      // P1-4.7：城市地圖開啟中——關閉由地圖 dim 層自己的 handler 處理（開啟後 300ms 守衛在該處），
+      // 場景級 handler 直接不介入（不推進對話、不起搖桿）
+      if (this.mapOpen) return;
       // P1-2 修A：對話中點任意處＝推進對話（X 鈕範圍交給 X 自己處理；開框 300ms 內的同一次點按不推進，避免點 NPC 開框順手跳句）
       if (this.dialogue) {
         const cp = this.dlgClosePos;
@@ -1161,20 +1375,24 @@ class PlazaScene extends Phaser.Scene {
   }
 
   bindInput() {
-    this.keys = this.input.keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,J,C,H,SPACE,ENTER');
+    this.keys = this.input.keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,J,C,H,SPACE,ENTER,M');
     // P0 J 鍵排修：原 keydown-J 一鍵兩用（對話中＝推進、平時＝蓄力），且 SPACE/C/H 在對話中
     // 沒守衛——對話開著按空白會在框後蓄力放箭、按 C 會坐下。改：J 回歸純攻擊鍵（與野外一致），
     // 對話推進只走「點擊任意處 / Enter」；對話中所有動作鍵一律不觸發。
-    this.input.keyboard.on('keydown-J', () => { if (this.dialogue) return; this.ensureAudio(); this.startCharge(); });
+    // P1-4.7：城市地圖開啟中同對話規格——所有動作鍵不觸發（mapOpen 守衛）。
+    this.input.keyboard.on('keydown-J', () => { if (this.dialogue || this.mapOpen) return; this.ensureAudio(); this.startCharge(); });
     this.input.keyboard.on('keyup-J', () => this.releaseShot());
     this.input.keyboard.on('keydown-ENTER', () => { if (this.dialogue) this.advanceDialogue(); });
-    this.input.keyboard.on('keydown-SPACE', () => { if (this.dialogue) return; this.ensureAudio(); this.startCharge(); });
+    this.input.keyboard.on('keydown-SPACE', () => { if (this.dialogue || this.mapOpen) return; this.ensureAudio(); this.startCharge(); });
     this.input.keyboard.on('keyup-SPACE', () => this.releaseShot());
-    this.input.keyboard.on('keydown-C', () => { if (this.dialogue) return; this.toggleSit(); });
-    this.input.keyboard.on('keydown-H', () => { if (this.dialogue) return; this.tryHurt(); });
+    this.input.keyboard.on('keydown-C', () => { if (this.dialogue || this.mapOpen) return; this.toggleSit(); });
+    this.input.keyboard.on('keydown-H', () => { if (this.dialogue || this.mapOpen) return; this.tryHurt(); });
+    // P1-4.7：M 開關城市地圖（對話中不開，避免兩層疊加）
+    this.input.keyboard.on('keydown-M', () => { if (this.dialogue) return; this.toggleCityMap(); });
     // P1-3 附修1（吉兒桌機複測）：對話中 X 鍵／Esc 也能關閉——原只有滑鼠點右上 X 鈕有效，鍵盤玩家關不掉。
     // 語意與 X 鈕相同：中途關閉、不觸發 onDone、同 NPC 進 1.5 秒冷卻（closeDialogue 內建）。
-    this.input.keyboard.on('keydown-ESC', () => { if (this.dialogue) this.closeDialogue(); });
+    // P1-4.7：Esc 先關城市地圖（若開著），其次才是關對話。
+    this.input.keyboard.on('keydown-ESC', () => { if (this.mapOpen) { this.closeCityMap(); return; } if (this.dialogue) this.closeDialogue(); });
     this.input.keyboard.on('keydown-X', () => { if (this.dialogue) this.closeDialogue(); });
   }
 
@@ -1222,7 +1440,7 @@ class PlazaScene extends Phaser.Scene {
     testLog.tiers.push(tier);
     this.charge = null; this.chargeGfx.clear(); this.hideChargeArrow();
     this.shootCd = this.time.now + 380;
-    if (p.sp >= 3) p.sp -= 3;
+    // P1-4.7 規則變更（聖元裁決）：普攻不扣 SP（原本地結算每發 −3 廢除）；SP 條保留顯示給未來技能
     p.state = 'shoot';
     this.setPose('shoot');
     this.spawnArrow(tier);
@@ -1351,6 +1569,7 @@ class PlazaScene extends Phaser.Scene {
       if (this.joy.active && (Math.abs(this.joy.dx) > 0.25 || Math.abs(this.joy.dy) > 0.25)) { ix = this.joy.dx; iy = this.joy.dy; }
       if (this.testInput) { ix = this.testInput[0]; iy = this.testInput[1]; }
       if (this.dialogue) { ix = 0; iy = 0; } // P1：對話中鎖移動（佔位流程）
+      if (this.mapOpen) { ix = 0; iy = 0; } // P1-4.7：城市地圖開啟中鎖移動（不暫停世界）
       const ilen = Math.hypot(ix, iy);
       const canMove = p.state !== 'sit' && p.state !== 'hurt' && p.state !== 'shoot';
       const speedMul = p.state === 'charge' ? 0.35 : 1;
@@ -1518,6 +1737,8 @@ class PlazaScene extends Phaser.Scene {
         this.npcPrompt.setVisible(showPrompt);
         if (showPrompt) this.npcPrompt.setY(this.npcPromptY + Math.sin(time / 300) * 3);
       }
+      // P1-4.7：路牌浮標（走近顯示「往 ○○」；對話中不疊顯示）
+      if (this.signPrompt) { if (this.dialogue) { this.signPrompt.setVisible(false); this.signPromptFor = null; } else this.updateSignPrompt(time); }
       if (pl && !this.dialogue) {
         // 風鈴柱：任務進行中且進觸發半徑 → 完成
         if (pl.quests.windbell === 'active' && this.windbellPos) {
@@ -1566,7 +1787,7 @@ class PlazaScene extends Phaser.Scene {
       jg.lineStyle(2, 0xFFFFFF, 0.7); jg.strokeCircle(this.joy.bx, this.joy.by, 58);
       jg.fillStyle(0xFFF9EE, 0.75); jg.fillCircle(this.joy.bx + this.joy.dx * 38, this.joy.by + this.joy.dy * 38, 26);
     }
-    if (time - (this.mmT || 0) > 200) { this.mmT = time; this.drawMinimap(); this.fpsText.setText(Math.round(this.game.loop.actualFps) + ' fps'); this.refreshStatusUI(); }
+    if (time - (this.mmT || 0) > 200) { this.mmT = time; this.drawMinimap(); this.fpsText.setText(Math.round(this.game.loop.actualFps) + ' fps'); this.refreshStatusUI(); this.updateZoneTitle(); if (this.mapOpen) this.refreshCityMapDot(); }
   }
 }
 
@@ -1578,7 +1799,7 @@ class FieldScene extends Phaser.Scene {
   preload() {
     if (window.ASSET_SRC) return;
     ['tile_stone0', 'tile_stone1', 'tile_grass0', 'tile_grass1', 'tile_grass2', 'tile_dirt0', 'tile_dirt1',
-     'fountain', 'tree', 'house', 'stall', 'stall_blue', 'stall_yellow', 'tower', 'church', 'target', 'bunny',
+     'fountain', 'tree', 'house', 'stall', 'stall_blue', 'stall_yellow', 'tower', 'church', 'target', 'bunny', 'spikebug',
      'char_front', 'char_side', 'char_back', 'char_shoot_front', 'char_shoot_side', 'char_sit',
      'npc_knight', 'npc_healer', 'npc_merchant', 'npc_guard', 'npc_flower',
      'prop_lamp', 'prop_flowers', 'prop_crates', 'prop_fence', 'prop_sign', 'prop_bush', 'backdrop_far'
@@ -1867,7 +2088,7 @@ class FieldScene extends Phaser.Scene {
       const shadow = this.add.image(x, y - 2, 'softshadow').setDisplaySize(58, 12);
       const spr = this.add.image(0, 0, def.sprite).setOrigin(0.5, 1);
       spr.setScale((def.scaleW || 88) / spr.width);
-      if (def.tint) spr.setTint(def.tint); // P1-4：刺殼蟲暫用兔紋理＋染色區隔（專屬素材缺口見報告）
+      if (def.tint) spr.setTint(def.tint); // 怪物表染色欄位（P1-4.7 起刺殼蟲已換專屬圖 spikebug、無染色）
       const cont = this.add.container(x, y, [spr]);
       cont.sprite = spr;
       const label = this.add.text(x, y - 96, `${def.name} Lv.${def.level}`, {
@@ -1880,26 +2101,78 @@ class FieldScene extends Phaser.Scene {
         shadow, label, bar, homeGx: m.homeGx, homeGy: m.homeGy,
         viewGx: m.gx, viewGy: m.gy, tx: m.gx, ty: m.gy, wanderT: Math.random() * 1500,
         hop: Math.random() * 6, bodyY: def.bodyY || 40, dead: !m.alive,
-        baseTint: def.tint || null // P1-4：受擊閃色/重生後要還原的本體染色（clearTint 會把刺殼蟲染回兔子色）
+        baseTint: def.tint || null, // 受擊閃色/重生後要還原的本體染色（無染色怪為 null，走 clearTint）
+        // P1-4.7 戰鬥 AI（視圖層狀態機；傷害結算走 reducer MONSTER_ATTACK）
+        mode: 'wander', lastHitAt: -1e9, atkCdUntil: 0, windup: null,
+        baseScale: (def.scaleW || 88) / spr.width
       };
       cont.setVisible(m.alive); label.setVisible(m.alive); shadow.setVisible(m.alive);
       this.monsterViews[m.instanceId] = view;
     }
   }
   updateMonsters(dt) {
+    const now = this.time.now;
+    // 玩家即時格子座標（視圖層實際位置；state 的 pos 以 200ms 節流同步，AI 判定用即時值）
+    const [pgx, pgy] = this.fWorldToGrid(this.player.x, this.player.y);
     for (const view of Object.values(this.monsterViews)) {
       const m = store.state.monsters[view.instanceId];
       if (!m || !m.alive) { view.bar.clear(); continue; }
       if (!view.container.visible) continue; // 死亡動畫/未復活
-      view.wanderT -= dt * 1000;
-      if (view.wanderT <= 0) {
-        view.wanderT = 1400 + Math.random() * 1800;
-        view.tx = view.homeGx + (Math.random() - 0.5) * 1.8;
-        view.ty = view.homeGy + (Math.random() - 0.5) * 1.8;
+      const def = window.YY_TABLES.monsters[view.monsterId];
+      const cheb = (ax, ay, bx, by) => Math.max(Math.abs(ax - bx), Math.abs(ay - by));
+      const distP = cheb(pgx, pgy, view.viewGx, view.viewGy);
+      const distHomeP = cheb(pgx, pgy, view.homeGx, view.homeGy);
+      const distHome = cheb(view.viewGx, view.viewGy, view.homeGx, view.homeGy);
+      // ---- P1-4.7 戰鬥狀態機：wander（游走）→ chase（追擊）→ return（脫戰回巢） ----
+      if (this.playerDead) { if (view.mode !== 'wander') view.mode = 'return'; view.windup = null; }
+      else if (view.mode === 'wander') {
+        if (def.ai === 'aggressive' && distP <= (def.aggroRange || 0)) view.mode = 'chase';
+      } else if (view.mode === 'chase') {
+        const staleHit = def.ai === 'passive' && now - view.lastHitAt > 8000; // 被動型：8 秒未再受擊脫戰
+        if (distHomeP > (def.leashRange || 8) || staleHit) { view.mode = 'return'; view.windup = null; view.sprite.setRotation(0); }
+      } else if (view.mode === 'return') {
+        if (distHome < 0.35) view.mode = 'wander';
+        else if (def.ai === 'aggressive' && distP <= (def.aggroRange || 0)) view.mode = 'chase';
+      }
+      // ---- 移動目標與速度（游走沿用原隨機漫步；追擊/回巢走 chaseSpeed） ----
+      let speed = 0.55;
+      if (view.mode === 'chase') {
+        speed = def.chaseSpeed || 3;
+        if (distP > (def.atkRange || 1.1)) { view.tx = pgx; view.ty = pgy; }
+        else {
+          view.tx = view.viewGx; view.ty = view.viewGy; // 貼身：停步進攻擊節奏
+          // 前搖（200ms 身體前傾＋微縮蓄勢）→ 到點結算一擊（monsterStrike）
+          if (!view.windup && now >= view.atkCdUntil) {
+            view.windup = { until: now + 200 };
+            view.sprite.setRotation(pgx < view.viewGx ? 0.16 : -0.16);
+            view.sprite.setScale(view.baseScale * 1.08, view.baseScale * 0.94);
+          }
+        }
+      } else if (view.mode === 'return') {
+        speed = (def.chaseSpeed || 3) * 0.75;
+        view.tx = view.homeGx; view.ty = view.homeGy;
+      } else {
+        view.wanderT -= dt * 1000;
+        if (view.wanderT <= 0) {
+          view.wanderT = 1400 + Math.random() * 1800;
+          view.tx = view.homeGx + (Math.random() - 0.5) * 1.8;
+          view.ty = view.homeGy + (Math.random() - 0.5) * 1.8;
+        }
+      }
+      // 前搖到點：撲擊（sprite 向玩家側彈出再收回）＋送 MONSTER_ATTACK 結算
+      if (view.windup && now >= view.windup.until) {
+        view.windup = null;
+        view.atkCdUntil = now + (def.atkCooldownMs || 1200);
+        view.sprite.setRotation(0);
+        view.sprite.setScale(view.baseScale);
+        const lungeDir = pgx < view.viewGx ? -1 : 1;
+        view.sprite.x = lungeDir * 9;
+        this.tweens.add({ targets: view.sprite, x: 0, duration: 170, ease: 'Quad.easeOut' });
+        if (!this.playerDead) this.monsterStrike(view);
       }
       const dx = view.tx - view.viewGx, dy = view.ty - view.viewGy, d = Math.hypot(dx, dy);
       if (d > 0.05) {
-        const step = Math.min(d, 0.55 * dt);
+        const step = Math.min(d, speed * dt);
         view.viewGx += dx / d * step; view.viewGy += dy / d * step;
         view.sprite.setFlipX(dx < 0);
         view.hop += dt * 11;
@@ -1910,7 +2183,6 @@ class FieldScene extends Phaser.Scene {
       view.shadow.setPosition(x, y - 2).setDepth(y - 1);
       // P0：怪物名牌錨實際頭頂，且不壓 HP 條（血條在 y−92，名牌底緣不高於 y−98）
       view.label.setPosition(x, Math.min(headTopY(this, view.sprite, y) - 6, y - 98)).setDepth(y + 4);
-      const def = window.YY_TABLES.monsters[view.monsterId];
       view.bar.clear();
       if (m.hp < def.maxHp) {
         view.bar.fillStyle(0x5A4A5A, 0.55); view.bar.fillRect(x - 20, y - 92, 40, 6);
@@ -1935,10 +2207,66 @@ class FieldScene extends Phaser.Scene {
     const m = store.state.monsters[instanceId];
     view.dead = false;
     view.viewGx = m.gx; view.viewGy = m.gy; view.tx = m.gx; view.ty = m.gy;
+    // P1-4.7：重生清戰鬥狀態（回游走、無仇恨、無前搖殘留）
+    view.mode = 'wander'; view.lastHitAt = -1e9; view.atkCdUntil = 0; view.windup = null;
+    view.sprite.setRotation(0); view.sprite.setScale(view.baseScale); view.sprite.x = 0;
     view.container.setRotation(0); view.container.setVisible(true);
     view.sprite.setAlpha(1);
     if (view.baseTint) view.sprite.setTint(view.baseTint); else view.sprite.clearTint();
     view.shadow.setVisible(true); view.label.setVisible(true);
+  }
+
+  // ---------- P1-4.7 怪物攻擊玩家：前搖到點 → 送 MONSTER_ATTACK → 照 events 呈現 ----------
+  monsterStrike(view) {
+    const r = store.dispatch('MONSTER_ATTACK', {
+      targetId: view.instanceId,
+      monsterPos: { gx: Math.round(view.viewGx * 100) / 100, gy: Math.round(view.viewGy * 100) / 100 }
+    });
+    if (r.rejected) return r;
+    for (const ev of r.events) {
+      if (ev.type === 'MONSTER_ATTACK_HIT') this.onPlayerHit(ev);
+      else if (ev.type === 'PLAYER_DIED') this.onPlayerDied(ev);
+    }
+    return r;
+  }
+  onPlayerHit(ev) {
+    const pl = store.player();
+    this.player.hp = pl.hp; // HP 以 reducer 結算為準（HUD 條即時反映）
+    testLog.monsterHits = (testLog.monsterHits || 0) + 1;
+    testLog.monsterDmg = (testLog.monsterDmg || 0) + ev.damage;
+    // 受擊回饋：主角頭上紅字傷害數字＋紅閃＋輕頓幀/小震屏（刻意比蓄力階梯輕）
+    this.floatText(this.player.x, this.player.y - 152, '-' + ev.damage, '#FF6A5A', '17px');
+    this.player.sprite.setTint(0xFF6A5A);
+    this.time.delayedCall(130, () => { if (!this.playerDead) this.player.sprite.clearTint(); });
+    this.freeze(45);
+    this.shake(60, 0.0022);
+    this.tone(170, 75, 0.13, 'sawtooth', 0.06); // 同廣場 sfxHurt
+    this.refreshFieldHUD();
+  }
+  onPlayerDied(ev) {
+    if (this.playerDead) return;
+    this.playerDead = true;
+    testLog.playerDeaths = (testLog.playerDeaths || 0) + 1;
+    // 死亡當下：全場怪物仇恨清空（回巢）、取消蓄力、玩家倒地演出
+    for (const v of Object.values(this.monsterViews)) {
+      v.mode = 'return'; v.windup = null;
+      v.sprite.setRotation(0); v.sprite.setScale(v.baseScale); v.sprite.x = 0;
+    }
+    if (this.charge) { this.charge = null; this.chargeGfx.clear(); this.hideChargeArrowF(); }
+    const p = this.player;
+    p.vx = 0; p.vy = 0;
+    p.sprite.setTint(0x9A93A8);
+    this.tweens.add({ targets: p, rotation: Math.PI / 2, duration: 260 });
+    this.floatText(p.x, p.y - 170, '你倒下了……', '#FF6A5A', '18px');
+    // B6 定案流程：REVIVE（回廣場滿血、不扣經驗）→ 換場景 → 廣場端顯示系統訊息（含耐久 −5% 預告）
+    this.time.delayedCall(1150, () => {
+      const r = store.dispatch('REVIVE', {});
+      if (!r.rejected) {
+        store.save();
+        window.__YY_REVIVE_MSG = true;
+        this.scene.start('plaza');
+      }
+    });
   }
 
   // ---------- 攻擊結算：箭命中 → 送 ATTACK 指令 → 照 events 呈現（客戶端不自算傷害） ----------
@@ -1950,12 +2278,20 @@ class FieldScene extends Phaser.Scene {
     if (r.rejected) {
       if (r.rejected.reason === 'OUT_OF_RANGE') this.floatText(view.container.x, view.container.y - 100, '太遠了', '#FFFFFF', '16px');
       else if (r.rejected.reason === 'TOO_CLOSE') this.floatText(view.container.x, view.container.y - 100, '太近了', '#FFFFFF', '16px');
-      else if (r.rejected.reason === 'INSUFFICIENT_RESOURCE') this.floatText(this.player.x, this.player.y - 150, 'SP 不足', '#FFFFFF', '13px');
+      // P1-4.7 規則變更後：普攻 INSUFFICIENT_RESOURCE 只會來自箭矢不足（SP 不再擋箭）；
+      // 照 reducer 回傳的 need/have 分辨，未來技能 SP 不足仍顯示 SP 不足
+      else if (r.rejected.reason === 'INSUFFICIENT_RESOURCE') {
+        const noArrows = r.rejected.have && r.rejected.need && r.rejected.have.arrows < r.rejected.need.arrows;
+        this.floatText(this.player.x, this.player.y - 150, noArrows ? '箭矢不足' : 'SP 不足', '#FFFFFF', '13px');
+      }
       return r;
     }
     for (const ev of r.events) {
       if (ev.type === 'ATTACK_HIT') {
         testLog.fieldHits = (testLog.fieldHits || 0) + 1;
+        // P1-4.7：被擊怪記仇——被動型（絨團兔）切入反擊追擊；主動型本就在追擊中
+        view.lastHitAt = this.time.now;
+        if (view.mode === 'wander') view.mode = 'chase';
         const bx = view.container.x, by = view.container.y - view.bodyY;
         const et = ev.chargeTier || 0; // P1-4.6：演出照 reducer 結算的階別（單一真相來源）
         this.spawnSparks(bx, by, ev.crit ? 10 : 7);
@@ -2114,7 +2450,7 @@ class FieldScene extends Phaser.Scene {
     ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 超出射程打不到，靠近一點 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.6', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.7', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildFieldTouch(ui);
     this._fieldHudPending = true; // B2：首次 refreshFieldHUD 延後到第一個 update frame（同廣場 'cut' 競態）
@@ -2220,6 +2556,7 @@ class FieldScene extends Phaser.Scene {
       if (k.S.isDown || k.DOWN.isDown) iy += 1;
       if (this.joy.active && (Math.abs(this.joy.dx) > 0.25 || Math.abs(this.joy.dy) > 0.25)) { ix = this.joy.dx; iy = this.joy.dy; }
       if (this.testInput) { ix = this.testInput[0]; iy = this.testInput[1]; }
+      if (this.playerDead) { ix = 0; iy = 0; p.vx = 0; p.vy = 0; } // P1-4.7：死亡待復活期間鎖操作
       const ilen = Math.hypot(ix, iy);
       const canMove = p.state !== 'sit' && p.state !== 'hurt' && p.state !== 'shoot';
       const speedMul = p.state === 'charge' ? 0.35 : 1;
@@ -2271,7 +2608,7 @@ class FieldScene extends Phaser.Scene {
       } else { spr.y *= 0.7; spr.rotation *= 0.8; }
       const targetLean = Phaser.Math.Clamp(p.vx / 2600, -0.05, 0.05);
       p.lean += (targetLean - p.lean) * Math.min(1, dt * 10);
-      p.rotation = p.lean;
+      if (!this.playerDead) p.rotation = p.lean; // P1-4.7：死亡倒地旋轉不被 lean 覆寫
       if (this.charge) {
         this.charge.t += dt;
         const r = Math.min(1, this.charge.t / this.charge.max);
@@ -2519,7 +2856,7 @@ function runAutotest(scene) {
       R.pass.profileUI = R.detail.profileUI.labelText === scene.profile.name
         && (R.detail.profileUI.panelName || '').indexOf(scene.profile.name) === 0
         && R.detail.profileUI.ringExists && R.detail.profileUI.markerExists
-        && R.detail.profileUI.versionText === 'P1-4.6' && ptrTotal >= 3;
+        && R.detail.profileUI.versionText === 'P1-4.7' && ptrTotal >= 3;
       // ⑩ P1 創角姓名驗證（v1.1 文案）：長度/空白/符號三類
       {
         const V = window.__YY_VALIDATE_NAME;
