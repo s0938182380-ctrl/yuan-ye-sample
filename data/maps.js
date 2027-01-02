@@ -34,7 +34,11 @@
       zones: {
         entrance: { id: 'entrance', name: '入口' },
         near: { id: 'near', name: '青嵐草坡' },
-        deep: { id: 'deep', name: '刺殼窪地' }
+        // P1-4.8 併入（源 P1-4.1、照新前提修訂）：分層邊界以深處界碑（gx 29）為準
+        // （與 buildFieldGround 深色草地 gx>=28／界碑 29,19.2 同口徑），game.js fieldZone 讀此值；
+        // arrowWarnBelow＝進區箭矢低量提醒門檻（P1-4.1 原為 SP 門檻 spWarnBelow，聖元 22:43
+        // 裁決普攻不扣 SP 後改箭矢口徑：進刺殼窪地時剩箭 <20 跳提醒、文案帶實際剩量）
+        deep: { id: 'deep', name: '刺殼窪地', gxFrom: 29, arrowWarnBelow: 20 }
       }
     }
   };
