@@ -857,7 +857,7 @@ class PlazaScene extends Phaser.Scene {
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
     // v4 修4：畫面內版本號常駐（吉兒要求防混版）；P1-3 附修2：改 P1-3＋加深色底——原白字在廣場淺色背景上看不見
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.2', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildTouchControls(ui);
   }
@@ -2017,7 +2017,7 @@ class FieldScene extends Phaser.Scene {
     ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 超出射程打不到，靠近一點 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.2', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildFieldTouch(ui);
     this._fieldHudPending = true; // B2：首次 refreshFieldHUD 延後到第一個 update frame（同廣場 'cut' 競態）
@@ -2406,7 +2406,7 @@ function runAutotest(scene) {
       R.pass.profileUI = R.detail.profileUI.labelText === scene.profile.name
         && (R.detail.profileUI.panelName || '').indexOf(scene.profile.name) === 0
         && R.detail.profileUI.ringExists && R.detail.profileUI.markerExists
-        && R.detail.profileUI.versionText === 'P1-4' && ptrTotal >= 3;
+        && R.detail.profileUI.versionText === 'P1-4.2' && ptrTotal >= 3;
       // ⑩ P1 創角姓名驗證（v1.1 文案）：長度/空白/符號三類
       {
         const V = window.__YY_VALIDATE_NAME;
@@ -2699,3 +2699,76 @@ window.addEventListener('load', () => {
   setTimeout(__yyRelayout, 300);
   setTimeout(__yyRelayout, 800);
 });
+
+// P1-4.2 熱修（2027-01-02，聖元 iPhone 主畫面 App 實機錄影：直向點開後轉橫向，畫布不
+// 跟隨旋轉後的新視口——仍以啟動時方向的盒子縮放，世界與按鈕的視覺位置與觸控落點脫節，
+// 偶爾對上時攻擊可成立；平板與 Safari 分頁正常）：判定 iPhone standalone 不可靠觸發
+// orientationchange/resize（或觸發當下尺寸未定版），P1-3.1 的事件驅動 refresh 在此模式
+// 等不到事件。本段改「持續追蹤」取代事件依賴（改動局部化：僅本段＋版號，併入 P1-4.1
+// 時整段搬移即可）：
+//  (1) 每 250ms 輪詢 visualViewport（無則退回 innerWidth/Height）與 #game 實際盒子
+//      （getBoundingClientRect）：任一變化、或 canvas 實際盒子偏離「以父盒子 FIT
+//      應得的尺寸」時，呼叫同步刷新（見下）；事件觸發全保留、僅作加速，不再依賴。
+//  (2) 同步刷新不能只呼叫 scale.refresh()：refresh 只用 ScaleManager 快取的
+//      parentSize 計算——快取未同步時 refresh 會把舊尺寸再套一次、且會讓 Phaser
+//      自身的父盒追蹤誤判「已處理」。Phaser 自己的 resize 處理器是先 getParentBounds()
+//      重讀父盒子再 refresh，本段照同一路徑：getParentBounds() → refresh()。
+//      （實證：headless 靜默轉向後 parentSize 已更新、canvas 仍舊尺寸，手動
+//      refresh() 才修正；詳 P1-REPORT-4.2.md。）
+//  (3) 絕不寫任何 DOM style／inline px（P1-3 教訓），容器維持純 CSS 驅動。
+//  (4) 文件隱藏時暫停輪詢（visibilitychange），恢復可見立即比對一次再續輪詢。
+//  (5) 診斷面 window.__YY_VIEWPORT_WATCH：{vv, inner, rect, polls, refreshes,
+//      mismatchSamples}——vv 與 #game 盒子連續不一致的樣本數，供實機診斷讀取；
+//      若實機屬「vv 與父盒子本人長期凍結」型，本段只能記錄、不能修（不發明補償公式）。
+const __yyViewportWatch = (() => {
+  const readVv = () => {
+    const vv = window.visualViewport;
+    return vv ? [Math.round(vv.width), Math.round(vv.height)] : [window.innerWidth, window.innerHeight];
+  };
+  const readRect = () => {
+    const el = document.getElementById('game');
+    if (!el) return [0, 0];
+    const r = el.getBoundingClientRect();
+    return [Math.round(r.width), Math.round(r.height)];
+  };
+  const syncRefresh = () => {
+    try {
+      const sm = (typeof game !== "undefined" && game && game.scale) ? game.scale : null;
+      if (!sm) return;
+      if (sm.getParentBounds) sm.getParentBounds();
+      sm.refresh();
+    } catch (e) {}
+  };
+  const canvasOffFit = (rect) => {
+    try {
+      const sm = (typeof game !== "undefined" && game && game.scale) ? game.scale : null;
+      const c = document.querySelector('canvas');
+      if (!sm || !c || !rect[0] || !rect[1]) return false;
+      const r = c.getBoundingClientRect();
+      const s = Math.min(rect[0] / sm.width, rect[1] / sm.height);
+      return Math.abs(r.width - sm.width * s) > 4 || Math.abs(r.height - sm.height * s) > 4;
+    } catch (e) { return false; }
+  };
+  const state = {
+    vv: readVv(), inner: [window.innerWidth, window.innerHeight], rect: readRect(),
+    polls: 0, refreshes: 0, mismatchSamples: 0
+  };
+  window.__YY_VIEWPORT_WATCH = state;
+  let timer = null;
+  const check = () => {
+    state.polls++;
+    const vv = readVv();
+    const rect = readRect();
+    state.inner = [window.innerWidth, window.innerHeight];
+    if (Math.abs(rect[0] - vv[0]) > 2 || Math.abs(rect[1] - vv[1]) > 2) state.mismatchSamples++;
+    const vvChanged = vv[0] !== state.vv[0] || vv[1] !== state.vv[1];
+    const rectChanged = Math.abs(rect[0] - state.rect[0]) > 2 || Math.abs(rect[1] - state.rect[1]) > 2;
+    state.vv = vv; state.rect = rect;
+    if (vvChanged || rectChanged || canvasOffFit(rect)) { state.refreshes++; syncRefresh(); }
+  };
+  const start = () => { if (!timer) { check(); timer = setInterval(check, 250); } };
+  const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); else start(); });
+  if (!document.hidden) start();
+  return state;
+})();
