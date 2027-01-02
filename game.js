@@ -1,4 +1,11 @@
-/* 《原野新章》P1-2（P1 第一包＋實機修復四項，聖元 iPhone 實玩回報 2027-01-02）
+/* 《原野新章》P1-3（standalone 冷啟動橫向觸控失效修復＋吉兒桌機複測四項＋Job 門檻 ×1.7 裁決，2027-01-02）
+ *  修E standalone 橫向：主畫面 App 模式冷啟動落在橫向時觸控全滅（轉一次向就好）——boot 主動重排：
+ *      量測 visualViewport（退回 innerWidth/Height）→ #game 尺寸釘實測 px → scale.refresh() 重建命中映射；
+ *      load/rAF/短延遲/pageshow/可見性恢復多次冪等補跑，不等 resize/orientationchange 事件（詳檔尾與 P1-REPORT-3.md）。
+ *  附修1 對話中 X 鍵／Esc 也可關閉對話（原僅滑鼠點右上 X 鈕，吉兒桌機複測）。
+ *  附修2 畫面版號改 P1-3 並加深色底（原白字在廣場淺色背景看不見，吉兒讀不到）。
+ *  附修3 右上任務提示：CJK 文字改逐字折行（useAdvancedWrap）＋面板加高，不再溢出被切。
+ * 《原野新章》P1-2（P1 第一包＋實機修復四項，聖元 iPhone 實玩回報 2027-01-02）
  *  修A 對話系統：不再撞到 NPC 自動開對話——靠近只顯示「！點我聊聊」提示，點 NPC/提示才開；
  *      對話中點任意處推進、右上 X 隨時關閉（不觸發完成）、走完最後一句才觸發完成；關閉後同 NPC 1.5 秒不重觸發。
  *      （舊版對話框 Graphics 在 container 內的 hitArea 收不到真實指標事件、且靠近每幀自動重開，實機「按不掉」。）
@@ -790,19 +797,20 @@ class PlazaScene extends Phaser.Scene {
     }
     panel(this.scale.width - 142, 10, 132, 100);
     ui.add(this.add.text(this.scale.width - 76, 16, '新章城・廣場', { fontFamily: 'sans-serif', fontSize: '11px', color: '#5A4A5A' }).setOrigin(0.5, 0));
-    // P1：任務追蹤（小地圖下方）
-    panel(this.scale.width - 142, 116, 132, 58);
+    // P1：任務追蹤（小地圖下方）。P1-3 附修3（吉兒複測：文字兩端被切）：Phaser 預設折行只斷空格，
+    // 純 CJK 長句無空格 → 整行不折、溢出面板被切。改 useAdvancedWrap 逐字折行＋面板加高（58→74）容納折行。
+    panel(this.scale.width - 142, 116, 132, 74);
     this.questText = this.add.text(this.scale.width - 136, 121, '', {
       fontFamily: 'sans-serif', fontSize: '11px', color: '#5A4A5A',
-      wordWrap: { width: 122 }, lineSpacing: 3
+      wordWrap: { width: 122, useAdvancedWrap: true }, lineSpacing: 3
     });
     ui.add(this.questText);
     this.minimap = this.add.graphics(); ui.add(this.minimap);
     ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭（放開擊發） ・ C 坐下 ・ 南側傳送點 → 風鈴原野', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    // v4 修4：畫面內版本號常駐（吉兒要求防混版），小字低調、置 FPS 上方；P1 起版號改 P1-1
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-2', { fontFamily: 'monospace', fontSize: '10px', color: 'rgba(255,255,255,0.75)' }).setOrigin(1, 0);
+    // v4 修4：畫面內版本號常駐（吉兒要求防混版）；P1-3 附修2：改 P1-3＋加深色底——原白字在廣場淺色背景上看不見
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-3', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildTouchControls(ui);
   }
@@ -896,7 +904,7 @@ class PlazaScene extends Phaser.Scene {
     this.dlgText = this.add.text(W / 2 - 300, H - 136, '', {
       fontFamily: 'sans-serif', fontSize: '15px', color: '#5A4A5A', wordWrap: { width: 560 }, lineSpacing: 5
     });
-    const hint = this.add.text(W / 2 + 296, H - 92, '點任意處或按 Enter 繼續 ▶', { fontFamily: 'sans-serif', fontSize: '11px', color: '#8A7A6A' }).setOrigin(1, 0);
+    const hint = this.add.text(W / 2 + 296, H - 92, '點任意處或按 Enter 繼續 ▶ ・ Esc/X 關閉', { fontFamily: 'sans-serif', fontSize: '11px', color: '#8A7A6A' }).setOrigin(1, 0);
     // X 關閉鈕（右上角）：隨時關閉、不觸發 onDone
     // 注意：xC 本人必須 setScrollFactor(0)——Phaser 對 container 子物件的 hit test 用子物件自身 scrollFactor，
     // 只靠 container 設定會讓命中座標被鏡頭捲動偏移、實機點不到（P1-2 探針實證；觸控鈕本人都有設才正常）。
@@ -1062,6 +1070,10 @@ class PlazaScene extends Phaser.Scene {
     this.input.keyboard.on('keyup-SPACE', () => this.releaseShot());
     this.input.keyboard.on('keydown-C', () => { if (this.dialogue) return; this.toggleSit(); });
     this.input.keyboard.on('keydown-H', () => { if (this.dialogue) return; this.tryHurt(); });
+    // P1-3 附修1（吉兒桌機複測）：對話中 X 鍵／Esc 也能關閉——原只有滑鼠點右上 X 鈕有效，鍵盤玩家關不掉。
+    // 語意與 X 鈕相同：中途關閉、不觸發 onDone、同 NPC 進 1.5 秒冷卻（closeDialogue 內建）。
+    this.input.keyboard.on('keydown-ESC', () => { if (this.dialogue) this.closeDialogue(); });
+    this.input.keyboard.on('keydown-X', () => { if (this.dialogue) this.closeDialogue(); });
   }
 
   toggleSit() {
@@ -1904,7 +1916,7 @@ class FieldScene extends Phaser.Scene {
     ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 超出射程打不到，靠近一點 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-2', { fontFamily: 'monospace', fontSize: '10px', color: 'rgba(255,255,255,0.75)' }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-3', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildFieldTouch(ui);
     this.refreshFieldHUD();
@@ -2261,7 +2273,7 @@ function runAutotest(scene) {
       R.pass.profileUI = R.detail.profileUI.labelText === scene.profile.name
         && (R.detail.profileUI.panelName || '').indexOf(scene.profile.name) === 0
         && R.detail.profileUI.ringExists && R.detail.profileUI.markerExists
-        && R.detail.profileUI.versionText === 'P1-2' && ptrTotal >= 3;
+        && R.detail.profileUI.versionText === 'P1-3' && ptrTotal >= 3;
       // ⑩ P1 創角姓名驗證（v1.1 文案）：長度/空白/符號三類
       {
         const V = window.__YY_VALIDATE_NAME;
@@ -2521,9 +2533,33 @@ if (__yyMissing.length) {
   }
 }
 
-// v3.2：iOS 瀏覽器可視區變動時強制重算縮放，避免畫面被切掉（聖元實機回報）
-const __refreshScale = () => { try { game.scale.refresh(); } catch (e) {} };
-window.addEventListener('resize', __refreshScale);
-window.addEventListener('orientationchange', () => setTimeout(__refreshScale, 250));
-if (window.visualViewport) window.visualViewport.addEventListener('resize', __refreshScale);
-setTimeout(__refreshScale, 300); setTimeout(__refreshScale, 1200);
+// P1-3 修E：standalone（加入主畫面）冷啟動「直接橫向」時觸控全滅、轉一次向就好（聖元實玩）。
+// 根因：冷啟動當下版面未定版——#game 高度靠 CSS 100dvh，standalone 啟動瞬間 dvh 會卡在直向高度
+// （或 visual viewport 尚未定版），Phaser boot 就照錯誤 parent 尺寸算 canvas 與命中映射（canvasBounds/
+// displayScale 只在 refresh() 時重算）；之後版面就算自洽地停在錯誤高度，Phaser 的 step 輪詢只比
+// 「parent 尺寸/canvas x,y 有無變化」也判定沒變、不會自癒；直到使用者轉向，resize/orientationchange
+// 逼出一 次重排才恢復。舊版只在事件＋boot 後 300/1200ms 各 refresh 一次，趕不上/涵蓋不了定版時機。
+// 修法：主動重排 pass（冪等）——一律以實際量測（visualViewport，退回 innerWidth/innerHeight）為準，
+// 把 #game 寬高釘成實測 px（蓋掉卡住的 dvh），再 scale.refresh()＋updateBounds() 重建觸控命中映射；
+// boot 後於 load／rAF／短延遲（300/800/1500/2500ms）／pageshow／回到可見時各補跑一次，不依賴事件。
+const __yyRelayout = () => {
+  try {
+    const vv = window.visualViewport;
+    const w = Math.round(vv ? vv.width : window.innerWidth);
+    const h = Math.round(vv ? vv.height : window.innerHeight);
+    const el = document.getElementById('game');
+    if (el && w > 0 && h > 0) { el.style.width = w + 'px'; el.style.height = h + 'px'; }
+    if (game && game.scale) {
+      game.scale.refresh();
+      if (game.scale.updateBounds) game.scale.updateBounds();
+    }
+  } catch (e) {}
+};
+window.addEventListener('resize', __yyRelayout);
+window.addEventListener('orientationchange', () => { __yyRelayout(); setTimeout(__yyRelayout, 250); setTimeout(__yyRelayout, 600); });
+if (window.visualViewport) window.visualViewport.addEventListener('resize', __yyRelayout);
+window.addEventListener('pageshow', __yyRelayout);
+window.addEventListener('load', __yyRelayout);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') __yyRelayout(); });
+requestAnimationFrame(() => requestAnimationFrame(__yyRelayout));
+[300, 800, 1500, 2500].forEach(ms => setTimeout(__yyRelayout, ms));

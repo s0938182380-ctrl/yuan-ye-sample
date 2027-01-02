@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>原野新章 — P1-2 單機版（風鈴原野／雙軌經驗）</title>
+<title>原野新章 — P1-3 單機版（風鈴原野／雙軌經驗）</title>
 <style>
   html, body { margin:0; padding:0; background:#2e2a3a; height:100%; height:100dvh; overflow:hidden; }
   #game { position:fixed; inset:0; width:100%; height:100%; height:100dvh; }
@@ -22,6 +22,8 @@
     box-shadow:0 4px 0 #B08968; }
   .yy-btn:active { transform:translateY(3px); box-shadow:0 1px 0 #B08968; }
   .yy-btn-sub { background:#FFF9EE; font-size:17px; min-height:50px; margin-top:14px; }
+  /* P1-3 附修4：繼續旅程鈕文字不折行（字級由 JS 依內容自動縮到放得下） */
+  #yy-continue { white-space:nowrap; letter-spacing:.08em; }
   .yy-link { display:inline-block; margin-top:16px; background:none; border:none; color:#8A7A6A; font-size:14px;
     text-decoration:underline; cursor:pointer; }
   .yy-name { width:100%; box-sizing:border-box; min-height:54px; border-radius:12px; border:2px solid #B08968;
@@ -128,20 +130,20 @@
   </div>
 </div>
 
-<script src="assets_data.js?v=P1-2"></script>
-<script src="phaser.min.js?v=P1-2"></script>
-<script src="data/maps.js?v=P1-2"></script>
-<script src="data/jobs.js?v=P1-2"></script>
-<script src="data/skills.js?v=P1-2"></script>
-<script src="data/monsters.js?v=P1-2"></script>
-<script src="data/drops.js?v=P1-2"></script>
-<script src="data/items.js?v=P1-2"></script>
-<script src="data/exp.js?v=P1-2"></script>
-<script src="data/quests.js?v=P1-2"></script>
-<script src="core/rng.js?v=P1-2"></script>
-<script src="core/state.js?v=P1-2"></script>
-<script src="core/reducer.js?v=P1-2"></script>
-<script src="game.js?v=P1-2"></script>
+<script src="assets_data.js?v=P1-3"></script>
+<script src="phaser.min.js?v=P1-3"></script>
+<script src="data/maps.js?v=P1-3"></script>
+<script src="data/jobs.js?v=P1-3"></script>
+<script src="data/skills.js?v=P1-3"></script>
+<script src="data/monsters.js?v=P1-3"></script>
+<script src="data/drops.js?v=P1-3"></script>
+<script src="data/items.js?v=P1-3"></script>
+<script src="data/exp.js?v=P1-3"></script>
+<script src="data/quests.js?v=P1-3"></script>
+<script src="core/rng.js?v=P1-3"></script>
+<script src="core/state.js?v=P1-3"></script>
+<script src="core/reducer.js?v=P1-3"></script>
+<script src="game.js?v=P1-3"></script>
 
 <button id="fsbtn" title="全螢幕" style="position:fixed;top:calc(10px + env(safe-area-inset-top));right:calc(10px + env(safe-area-inset-right));z-index:60;width:48px;height:48px;border-radius:50%;border:2px solid rgba(176,137,104,.9);background:rgba(255,249,238,.88);color:#5A4A5A;font-size:22px;line-height:1;cursor:pointer;">⛶</button>
 <div id="fstip" style="display:none;position:fixed;left:50%;bottom:12%;transform:translateX(-50%);z-index:61;background:rgba(40,34,54,.92);color:#fff;font:14px sans-serif;padding:10px 14px;border-radius:10px;max-width:86%;text-align:center;"></div>
@@ -212,6 +214,10 @@
     contBtn.style.display = '';
     var lv = save.state && save.state.player ? save.state.player.baseLevel : null;
     contBtn.textContent = '繼續旅程（' + save.profile.name + (lv ? '・Base Lv.' + lv : '') + '）';
+    // P1-3 附修4（吉兒複測：文字折行）：nowrap 後若內容仍放不下（長名字＋高 Lv），自動縮字級到放得下為止
+    var cfs = 21;
+    contBtn.style.fontSize = cfs + 'px';
+    while (cfs > 12 && contBtn.scrollWidth > contBtn.clientWidth) { cfs -= 1; contBtn.style.fontSize = cfs + 'px'; }
   }
   contBtn.addEventListener('click', function(){ if (save) enterGame(save.profile); });
   document.getElementById('yy-start').addEventListener('click', function(){
