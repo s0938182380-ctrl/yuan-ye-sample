@@ -20,7 +20,8 @@
   };
   function createGameState({ seed = 1, name = '風射手', gender = 'F' } = {}) {
     const T = TABLES || {};
-    const job = (T.jobs && T.jobs.wind_archer) || FALLBACK_JOB;
+    // P1-5：起始職業改新芽旅人（novice）；P1 先行版為 wind_archer 先行入 state，數值同值不變
+    const job = (T.jobs && T.jobs.novice) || (T.jobs && T.jobs.wind_archer) || FALLBACK_JOB;
     const spawn = (T.maps && T.maps.plaza && T.maps.plaza.spawn) || { gx: 24, gy: 23 }; // P1-4：兜底值同步新廣場出生點
     const monsters = {};
     for (const [mid, def] of Object.entries(T.monsters || {})) {
@@ -38,7 +39,8 @@
       tick: 0,
       rngState: seed >>> 0,
       player: {
-        id: 'p1', name, gender, jobId: 'wind_archer',
+        id: 'p1', name, gender, jobId: 'novice',
+        jobChanged: false, // P1-5：一轉是否已完成（CHANGE_JOB 落地後 true、不可再轉；舊存檔缺此欄由 game.js boot 遷移補齊）
         pos: { scene: 'plaza', gx: spawn.gx, gy: spawn.gy },
         stats: { ...job.baseStats },
         hp: job.startingHp, maxHp: job.startingHp,

@@ -137,11 +137,39 @@
     };
   }
 
+  // 視圖座標（格）→ 螢幕像素距離（等距投影 TILE_W=64/TILE_H=32，與 game.js 同常數）：
+  // P1-4.9 射程驗證用——格距在等距投影下各方向不等長，像素才是玩家實際看到的距離。
+  const isoPxDistance = (a, b) => {
+    const sx = ((a.gx - b.gx) - (a.gy - b.gy)) * 32;
+    const sy = ((a.gx - b.gx) + (a.gy - b.gy)) * 16;
+    return Math.hypot(sx, sy);
+  };
+  // P1-4.9 視圖回報驗證寬容值（推導見 P1-REPORT-4.9）：
+  // ・POS_TOLERANCE 1.6 格：MOVE 節流 200ms × 玩家最高速（188px/s ≈ 切比雪夫 5.25 格/s）≈ 1.05 格
+  //   ＋一幀遊戲時間（≤50ms ≈ 0.26 格）＋座標四捨五入，合法玩法不可能超過。
+  // ・SHOT_TOLERANCE 60px：箭在一幀內的步進上限（最高箭速 1080px/s × dt 上限 50ms ≈ 54px）。
+  // ・ISO_TOLERANCE 150px：飛行期間怪物位移（追擊 3.4 格/s × 最長飛行 0.49s ≈ 60px）
+  //   ＋箭出生偏移 30px＋命中中心容差 30px＋餘裕。
+  const POS_TOLERANCE = 1.6, SHOT_TOLERANCE = 60, ISO_TOLERANCE = 150;
+
   // ---- ATTACK：射程/冷卻/資源判定 → 傷害（含爆擊擲骰）→ 擊殺產生 pendingReward ----
   // monsterPos：單機階段怪物游走位置由客戶端回報（P3 多人化時改伺服器權威，屆時拿掉此欄）。
+  // P1-4.9：實機指令另攜 playerPos（發射當下視圖格子座標）＋shotDistPx（箭實際飛行像素距離）——
+  // 命中事實由視圖飛行決定（箭真的打中才會送出指令），reducer 以「指令內座標」做確定性驗證
+  // （G0 可重播性不變：同指令序列重播結果一致），驗證過後採信並把玩家座標同步進 state
+  // （順帶消除 MOVE 節流落差）。無此二欄的指令（單元測試/直接呼叫）走 legacy 格距判定、行為不變。
+  // P1-5 併入註記：像素路徑以「技能條目有 rangePx」為開關——弓系（wind_shot/sprout_shot）與
+  // 法彈（star_bolt）有此欄、近戰四職業無此欄，故近戰就算指令誤帶視圖欄位也恆走 legacy
+  // 目標距離判定，不受像素路徑影響；各技能驗證讀自己條目的 rangePx（法彈不讀弓的值）。
   function handleAttack(state, command) {
     const skill = TABLES.skills[command.skillId];
     if (!skill) return reject(state, command, 'UNKNOWN_SKILL');
+    // P1-5：普攻與職業綁定——只能用自己職業的普攻（skills 表 jobId）；跨職業一律拒絕且 state 不變。
+    // 蓄力三階的「風射手專屬」亦由此保證：只有 wind_shot 有 chargeTiers，其餘條目無此欄、
+    // 就算指令帶 chargeTier 也只會被箝為階 0（見下方 tiers 邏輯）。
+    if (skill.jobId && skill.jobId !== state.player.jobId) {
+      return reject(state, command, 'JOB_MISMATCH', { skillJob: skill.jobId, playerJob: state.player.jobId });
+    }
     const target = state.monsters[command.targetId];
     if (!target) return reject(state, command, 'UNKNOWN_TARGET');
     if (!target.alive) return reject(state, command, 'TARGET_DEAD');
@@ -149,9 +177,27 @@
 
     const targetPos = command.monsterPos && isFinite(command.monsterPos.gx) && isFinite(command.monsterPos.gy)
       ? command.monsterPos : target;
-    const distance = chebyshev(state.player.pos, targetPos);
-    if (distance > skill.range) return reject(state, command, 'OUT_OF_RANGE', { distance, range: skill.range });
-    if (distance < skill.minRange) return reject(state, command, 'TOO_CLOSE', { distance, minRange: skill.minRange });
+    const viewShot = skill.rangePx && isFinite(command.shotDistPx)
+      && command.playerPos && isFinite(command.playerPos.gx) && isFinite(command.playerPos.gy);
+    if (viewShot) {
+      const desync = chebyshev(state.player.pos, command.playerPos);
+      if (desync > POS_TOLERANCE) {
+        return reject(state, command, 'POSITION_DESYNC', { desync, tolerance: POS_TOLERANCE });
+      }
+      if (command.shotDistPx > skill.rangePx + SHOT_TOLERANCE) {
+        return reject(state, command, 'OUT_OF_RANGE', { distancePx: command.shotDistPx, rangePx: skill.rangePx });
+      }
+      const pxDist = isoPxDistance(command.playerPos, targetPos);
+      if (pxDist > skill.rangePx + ISO_TOLERANCE) {
+        return reject(state, command, 'OUT_OF_RANGE', { distancePx: Math.round(pxDist), rangePx: skill.rangePx, via: 'iso' });
+      }
+      const gridDist = chebyshev(command.playerPos, targetPos);
+      if (gridDist < skill.minRange) return reject(state, command, 'TOO_CLOSE', { distance: gridDist, minRange: skill.minRange });
+    } else {
+      const distance = chebyshev(state.player.pos, targetPos);
+      if (distance > skill.range) return reject(state, command, 'OUT_OF_RANGE', { distance, range: skill.range });
+      if (distance < skill.minRange) return reject(state, command, 'TOO_CLOSE', { distance, minRange: skill.minRange });
+    }
 
     const lastUsed = state.player.lastSkillTick[command.skillId];
     if (lastUsed !== undefined && command.tick - lastUsed < skill.cooldownTicks) {
@@ -171,6 +217,9 @@
     const t = next.monsters[command.targetId];
     const def = TABLES.monsters[t.monsterId];
     t.gx = targetPos.gx; t.gy = targetPos.gy; // 同步游走位置（單機信任客戶端，見檔頭註）
+    if (viewShot) { // P1-4.9：採信已驗證的發射座標，順帶把 MOVE 節流落差一次同步掉
+      p.pos = { scene: p.pos.scene, gx: Math.round(command.playerPos.gx * 100) / 100, gy: Math.round(command.playerPos.gy * 100) / 100 };
+    }
     p.arrows -= skill.cost.arrows;
     p.sp -= skill.cost.mp;
     p.lastSkillTick[command.skillId] = command.tick;
@@ -178,6 +227,8 @@
     const dmgRoll = roll(next);
     const statBonus = Math.floor(p.stats[skill.damage.attackStat] * skill.damage.attackMultiplier);
     let damage = Math.max(1, skill.damage.base + statBonus + Math.floor(dmgRoll * skill.damage.variance) - def.defense);
+    // P1-5：職業 dmgMul（skills 表欄位、套扣防後傷害，與蓄力倍率同層；wind_shot/sprout_shot 無此欄＝×1）
+    if (skill.dmgMul && skill.dmgMul !== 1) damage = Math.max(1, Math.round(damage * skill.dmgMul));
     // P1-4.6 蓄力三階：倍率查 skills 表 chargeTiers、套扣防後傷害；非法/缺值一律階 0（與改前等價）。
     // 不額外擲骰——同種子下階梯關係確定（tierN 傷害 = round(階0傷害 × 倍率)，爆擊再乘）。
     const tiers = skill.chargeTiers || [{ multiplier: 1 }];
@@ -208,6 +259,9 @@
           else drops.push({ itemId: entry.itemId, qty });
         }
       }
+      // P1-5：行商被動——擊殺金幣 ×jobs 表 goldMul（現行 1.2、四捨五入；其餘職業無此欄＝×1 不變）
+      const jobDef = TABLES.jobs && TABLES.jobs[p.jobId];
+      if (jobDef && jobDef.goldMul && gold > 0) gold = Math.round(gold * jobDef.goldMul);
       const rewardId = `reward-${t.instanceId}-${command.commandId}`;
       next.pendingRewards[rewardId] = {
         rewardId, playerId: p.id, source: `kill:${t.monsterId}`,
@@ -265,6 +319,26 @@
     next.tick = Math.max(next.tick, command.tick || 0);
     next.processedCommandIds.push(command.commandId);
     return { state: next, events };
+  }
+
+  // ---- CHANGE_JOB（P1-5）：一轉——Job Lv.10 門檻、一生一次、目標須為 jobs 表 firstJob 職業 ----
+  // 轉職只換 jobId/型態：六圍、HP/SP、等級/經驗、金幣/背包全不動（配點 P1-6 才開放重塑）。
+  // 位置不在 reducer 把關（照 QUEST_ACCEPT 慣例：由客戶端對話流程 gating——須在教堂與賽門對話中觸發）。
+  function handleChangeJob(state, command) {
+    const p = state.player;
+    if (p.jobChanged) return reject(state, command, 'ALREADY_CHANGED', { jobId: p.jobId });
+    if (p.jobLevel < 10) return reject(state, command, 'JOB_LEVEL_TOO_LOW', { jobLevel: p.jobLevel, need: 10 });
+    const job = TABLES.jobs && TABLES.jobs[command.jobId];
+    if (!job || !job.firstJob) return reject(state, command, 'UNKNOWN_JOB', { jobId: command.jobId });
+    const next = structuredClone(state);
+    next.player.jobId = command.jobId;
+    next.player.jobChanged = true;
+    next.tick = Math.max(next.tick, command.tick || 0);
+    next.processedCommandIds.push(command.commandId);
+    return {
+      state: next,
+      events: [{ type: 'JOB_CHANGED', commandId: command.commandId, jobId: command.jobId, jobName: job.name, fromJobId: p.jobId }]
+    };
   }
 
   // ---- QUEST_ACCEPT：接任務（對話結束時） ----
@@ -403,6 +477,7 @@
       case 'REST_TICK': return handleRestTick(state, command);
       case 'ATTACK': return handleAttack(state, command);
       case 'CLAIM_REWARD': return handleClaimReward(state, command);
+      case 'CHANGE_JOB': return handleChangeJob(state, command);
       case 'QUEST_ACCEPT': return handleQuestAccept(state, command);
       case 'QUEST_TRIGGER': return handleQuestTrigger(state, command);
       case 'RESPAWN': return handleRespawn(state, command);
