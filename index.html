@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-<title>原野新章 — P1-4.7 單機版（找路包＋刺殼蟲專屬圖＋網頁 App 宣告＋強制橫向）</title>
+<title>原野新章 — P1-4.8 單機版（補給＋NPC 全員對話整合＋找路包＋網頁 App 宣告＋強制橫向）</title>
 <!-- P1-4.5 網頁 App 正式宣告：先前站台無 manifest／Apple meta、viewport 無
      viewport-fit，iOS「加入主畫面＋打開為網頁 App」只能用未宣告的預設窗開，
      版面才一路錯位。本版補齊標準宣告（manifest fullscreen/landscape＋Apple
@@ -158,20 +158,20 @@
   </div>
 </div>
 
-<script src="phaser.min.js?v=P1-4.7"></script>
-<script src="data/maps.js?v=P1-4.7"></script>
-<script src="data/jobs.js?v=P1-4.7"></script>
-<script src="data/skills.js?v=P1-4.7"></script>
-<script src="data/monsters.js?v=P1-4.7"></script>
-<script src="data/drops.js?v=P1-4.7"></script>
-<script src="data/items.js?v=P1-4.7"></script>
-<script src="data/exp.js?v=P1-4.7"></script>
-<script src="data/quests.js?v=P1-4.7"></script>
-<script src="data/dialogues.js?v=P1-4.7"></script>
-<script src="core/rng.js?v=P1-4.7"></script>
-<script src="core/state.js?v=P1-4.7"></script>
-<script src="core/reducer.js?v=P1-4.7"></script>
-<script src="game.js?v=P1-4.7"></script>
+<script src="phaser.min.js?v=P1-4.8"></script>
+<script src="data/maps.js?v=P1-4.8"></script>
+<script src="data/jobs.js?v=P1-4.8"></script>
+<script src="data/skills.js?v=P1-4.8"></script>
+<script src="data/monsters.js?v=P1-4.8"></script>
+<script src="data/drops.js?v=P1-4.8"></script>
+<script src="data/items.js?v=P1-4.8"></script>
+<script src="data/exp.js?v=P1-4.8"></script>
+<script src="data/quests.js?v=P1-4.8"></script>
+<script src="data/dialogues.js?v=P1-4.8"></script>
+<script src="core/rng.js?v=P1-4.8"></script>
+<script src="core/state.js?v=P1-4.8"></script>
+<script src="core/reducer.js?v=P1-4.8"></script>
+<script src="game.js?v=P1-4.8"></script>
 
 <button id="fsbtn" title="全螢幕" style="position:absolute;top:calc(10px + env(safe-area-inset-top));right:calc(10px + env(safe-area-inset-right));z-index:60;width:48px;height:48px;border-radius:50%;border:2px solid rgba(176,137,104,.9);background:rgba(255,249,238,.88);color:#5A4A5A;font-size:22px;line-height:1;cursor:pointer;">⛶</button>
 <div id="fstip" style="display:none;position:absolute;left:50%;bottom:12%;transform:translateX(-50%);z-index:61;background:rgba(40,34,54,.92);color:#fff;font:14px sans-serif;padding:10px 14px;border-radius:10px;max-width:86%;text-align:center;"></div>

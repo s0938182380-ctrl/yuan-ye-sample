@@ -1,4 +1,13 @@
-/* 《原野新章》P1-4.7（找路包＋刺殼蟲專屬圖，2027-01-02）：聖元驗收第 3 項不過
+/* 《原野新章》P1-4.8（整合包：P1-4.1 補給＋NPC 全員對話併入熱修主線，2027-01-02）：
+ *  ①坐下回 SP 走 reducer（SET_SITTING/REST_TICK，3 秒一跳、未來技能回復手段）；
+ *  ②回城免費補箭（ENTER_MAP plaza 補至上限＋ARROWS_REFILLED 明示橫幅，P1 暫定）；
+ *  ③顯示＝實際（雙場景 HUD 全量同步 store；廣場 HP 例外採「store 值有變才採用」，
+ *  因廣場 tryHurt 為視圖層假扣血——野外怪物扣血走 reducer、全量同步即時可見）；
+ *  ④全 NPC 可點開對話（tryTalkNpc 統一入口＋data/dialogues.js 9 名全文）；
+ *  ⑤照聖元 22:43 新前提修訂：普攻不扣 SP 只耗箭——P1-4.1 的 SP 成本/SP 擋箭/
+ *  SP 低量提醒（24/12）一律不移植，改箭矢低量提醒（<20）＋箭歸零回饋、SP=0 有箭可射；
+ *  巴頓台詞與刺殼窪地分區提醒同步改箭矢口徑。細節見 P1-REPORT-4.8.md。
+ * 《原野新章》P1-4.7（找路包＋刺殼蟲專屬圖，2027-01-02）：聖元驗收第 3 項不過
  *  ——「找不到其他分區在哪」。本版補：①五分區路牌（廣場四向出口＋往南門，
  *  走近顯示區名浮標）；②城市地圖（「圖」鈕／M 鍵開啟全城示意圖：五分區名＋
  *  主角位置點＋南門標示，開啟時鎖操作輸入、不暫停世界）；③晚風客棧實體化
@@ -601,20 +610,26 @@ class PlazaScene extends Phaser.Scene {
       const label = mkLabel(x, headTopY(this, s, y) - 8, name, y + 4);
       if (opts.r) this.obstacles.push({ x, y: y - 6, r: opts.r });
       const npc = { sprite: s, label, x, y, name, baseTex: tex, dispH, flip: !!opts.flip, phase: Math.random() * 1700 };
+      // P1-4.1（P1-4.8 併入）：全 NPC 可點開對話（有無「！」提示都可點）；id 對應 data/dialogues.js
+      if (opts.id) {
+        npc.id = opts.id;
+        s.setInteractive();
+        s.on('pointerdown', () => this.tryTalkNpc(opts.id));
+      }
       this.npcs.push(npc);
       return npc;
     };
     // P1-4 五分區重佈（9 名不變）：萊恩回西側靶場、治癒師與衛兵守教堂、小葵在住宅巷花圃邊
-    this.npcKnight = mk(6, 21, 'npc_knight', 98, '見習騎士・萊恩', { r: 13 });
-    this.npcHealer = mk(37, 11.5, 'npc_healer', 98, '治癒師・莉莉亞', { r: 13 });
-    mk(8.5, 23, 'char_sit', 84, '休息中的弓手');
+    this.npcKnight = mk(6, 21, 'npc_knight', 98, '見習騎士・萊恩', { r: 13, id: 'knight' });
+    this.npcHealer = mk(37, 11.5, 'npc_healer', 98, '治癒師・莉莉亞', { r: 13, id: 'healer' });
+    mk(8.5, 23, 'char_sit', 84, '休息中的弓手', { id: 'sitting_archer' });
     // 市集商人／教堂衛兵／賣花女孩／廣場旅人
-    mk(35.5, 17.5, 'npc_merchant', 96, '商人・柯琳', { r: 13, flip: true });
-    mk(35.8, 9.5, 'npc_guard', 100, '衛兵・巴頓', { r: 13 });
-    mk(22.8, 29.8, 'npc_flower', 88, '賣花女孩・小葵', { r: 11 });
-    mk(26.5, 20.5, 'npc_knight', 98, '旅人・羅安', { r: 13, flip: true, tint: 0xFFE6C4 });
+    mk(35.5, 17.5, 'npc_merchant', 96, '商人・柯琳', { r: 13, flip: true, id: 'merchant' });
+    mk(35.8, 9.5, 'npc_guard', 100, '衛兵・巴頓', { r: 13, id: 'guard' });
+    mk(22.8, 29.8, 'npc_flower', 88, '賣花女孩・小葵', { r: 11, id: 'flower' });
+    mk(26.5, 20.5, 'npc_knight', 98, '旅人・羅安', { r: 13, flip: true, tint: 0xFFE6C4, id: 'traveler' });
     // 走動 NPC：巡邏衛兵（橫大道東西巡邏）＋村民（住宅巷土巷往返）
-    const mkWalker = (tex, dispH, name, gx0, gy, gx1, speed, tint) => {
+    const mkWalker = (tex, dispH, name, gx0, gy, gx1, speed, tint, id) => {
       const x0 = isoX(gx0, gy), x1 = isoX(gx1, gy), y = isoY(gx0, gy) + 14;
       // 注意：isoY 隨 gx 變，路徑以起訖兩點線性內插（等距斜線）
       const y0 = isoY(gx0, gy) + 14, y1 = isoY(gx1, gy) + 14;
@@ -625,11 +640,17 @@ class PlazaScene extends Phaser.Scene {
       const label = mkLabel(x0, headTopY(this, s, y0) - 8, name, y0 + 4);
       const w = { sprite: s, label, shadow, x0, y0, x1, y1, t: Math.random(), speed, baseTex: tex, dispH, phase: Math.random() * 6, x: x0, y: y0, name };
       w.len = Math.hypot(x1 - x0, y1 - y0);
+      // P1-4.1（P1-4.8 併入）：走動 NPC 同樣可點開對話
+      if (id) {
+        w.id = id;
+        s.setInteractive();
+        s.on('pointerdown', () => this.tryTalkNpc(id));
+      }
       this.walkers.push(w);
       return w;
     };
-    mkWalker('npc_guard', 100, '巡邏衛兵・歐文', 14, 15.5, 31, 52, null);
-    mkWalker('npc_merchant', 96, '村民・梅伊', 17.5, 29.5, 30, 46, 0xFFD9E8);
+    mkWalker('npc_guard', 100, '巡邏衛兵・歐文', 14, 15.5, 31, 52, null, 'patrol');
+    mkWalker('npc_merchant', 96, '村民・梅伊', 17.5, 29.5, 30, 46, 0xFFD9E8, 'villager');
     // 治癒師法杖微光
     this.time.addEvent({
       delay: 2600, loop: true, callback: () => {
@@ -651,8 +672,7 @@ class PlazaScene extends Phaser.Scene {
     }).setOrigin(0.5, 1).setDepth(k.y + 8).setVisible(false);
     this.npcPrompt.setInteractive();
     this.npcPrompt.on('pointerdown', () => this.tryTalkKnight());
-    k.sprite.setInteractive();
-    k.sprite.on('pointerdown', () => this.tryTalkKnight());
+    // 萊恩 sprite 本人的點擊已在 mk 內以 id='knight' 統一掛 tryTalkNpc（P1-4.1，P1-4.8 併入），不重複掛
   }
 
   // NPC 幀更新：靜態待機 2 幀呼吸（850ms 交替）；走動者走路幀＋路徑往返
@@ -920,7 +940,7 @@ class PlazaScene extends Phaser.Scene {
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
     // v4 修4：畫面內版本號常駐（吉兒要求防混版）；P1-3 附修2：改 P1-3＋加深色底——原白字在廣場淺色背景上看不見
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.7', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.8', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildTouchControls(ui);
     // P1-4.7：城市地圖鈕（右側功能區、任務窗下方；手機可點，桌機另有 M 鍵）。
@@ -934,6 +954,17 @@ class PlazaScene extends Phaser.Scene {
   }
 
   drawBars() {
+    // P1-4.1（P1-4.8 併入）：繪製前把視圖 SP/上限同步回 store 實際值（SP 無視圖層寫入，全量同步安全）；
+    // HP 改「store 值有變才採用」：廣場 tryHurt 是視圖層受擊回饋（H 鍵測試扣視圖 HP、store 不記），
+    // 全量同步會把受擊扣血蓋掉（P1-4.1 autotest actions5 實測回歸）；store 側真變化（升級回滿/換場景）仍即時採用。
+    // 與野外怪物戰鬥的相容性：廣場無怪物戰鬥（MONSTER_ATTACK 只發生在野外場景），本口徑不擋
+    // 任何 reducer 扣血顯示；野外 refreshFieldHUD 為全量同步、onPlayerHit 另直接寫入，見該處註記。
+    const plS = store.player();
+    if (plS) {
+      this.player.maxHp = plS.maxHp;
+      this.player.sp = plS.sp; this.player.maxSp = plS.maxSp;
+      if (this._storeHpSeen !== plS.hp) { this._storeHpSeen = plS.hp; this.player.hp = plS.hp; }
+    }
     const hpW = 150 * Math.max(0, this.player.hp) / this.player.maxHp;
     this.hpBar.clear();
     this.hpBar.fillStyle(0xD8CFBB, 1); this.hpBar.fillRoundedRect(64, 33, 150, 9, 4);
@@ -965,8 +996,9 @@ class PlazaScene extends Phaser.Scene {
     }
     if (this.goldText) {
       const inv = pl.inventory;
-      this.goldText.setText(`金幣 ${pl.gold} ・ 絨毛球 ×${inv.fluff_ball || 0} ・ 新手藥水 ×${inv.potion_red || 0}`);
+      this.goldText.setText(`金幣 ${pl.gold} ・ 箭 ×${pl.arrows} ・ 絨毛球 ×${inv.fluff_ball || 0} ・ 新手藥水 ×${inv.potion_red || 0}`);
     }
+    if (this.hpBar) this.drawBars(); // P1-4.1（P1-4.8 併入）：狀態列數字/條同步 store（refreshStatusUI 每 200ms 呼叫，坐下回復跟得上）
     if (this.questText) {
       const q = pl.quests.windbell;
       this.questText.setText(q === 'done' ? '任務完成 ✓\n第一步，聽風鈴\n→ 下一步：找賣花女孩・小葵'
@@ -1266,14 +1298,27 @@ class PlazaScene extends Phaser.Scene {
       if (!r.rejected) { store.save(); this.refreshStatusUI(); }
     }, 'knight');
   }
-  // P1-2 修A：點 NPC/提示才開對話（冷卻中、任務已接/已完、對話進行中都不開）
-  tryTalkKnight() {
+  // P1-4.1（P1-4.8 併入）：全 NPC 對話入口——點 NPC 本人即開（有無「！」提示都可點）。
+  // 萊恩：not_started 走引導對話接任務（P1-2 流程不變）；進行中/完成後改開 dialogues 表回訪句。
+  // 其餘 NPC：開 data/dialogues.js 固定對話。冷卻/推進/關閉規則與既有對話系統共用。
+  tryTalkNpc(id) {
     if (this.dialogue) return;
-    if (this.npcCooldown && this.time.now < (this.npcCooldown.knight || 0)) return;
-    const pl = store.player();
-    if (!pl || pl.quests.windbell !== 'not_started') return;
-    this.startGuideDialogue();
+    if (this.npcCooldown && this.time.now < (this.npcCooldown[id] || 0)) return;
+    const D = (window.YY_TABLES.dialogues || {})[id];
+    if (id === 'knight') {
+      const pl = store.player();
+      if (pl && pl.quests.windbell === 'not_started') { this.startGuideDialogue(); return; }
+      if (D) {
+        const lines = pl && pl.quests.windbell === 'done' ? D.linesDone : D.linesActive;
+        if (lines && lines.length) this.startDialogue(D.name, lines, null, 'knight');
+      }
+      return;
+    }
+    if (!D || !D.lines || !D.lines.length) return;
+    this.startDialogue(D.name, D.lines, null, id);
   }
+  // P1-2 修A：點萊恩/提示開引導對話（舊入口保留，內部轉 tryTalkNpc；driver/autotest 仍呼叫此名）
+  tryTalkKnight() { this.tryTalkNpc('knight'); }
   // 走到風鈴柱：送 QUEST_TRIGGER，成功 → 領獎＋完成演出
   tryCompleteWindbell() {
     const r = store.dispatch('QUEST_TRIGGER', { questId: 'windbell' });
@@ -1401,6 +1446,39 @@ class PlazaScene extends Phaser.Scene {
     if (p.state === 'charge' || p.state === 'shoot' || p.state === 'hurt') return;
     if (p.state === 'sit') { p.state = 'idle'; this.setPose('idle'); }
     else { p.state = 'sit'; p.vx = 0; p.vy = 0; this.setPose('sit'); }
+    // P1-4.1（P1-4.8 併入）：坐下/站起同步進 reducer（回復結算以 store.sitting 為準）
+    store.dispatch('SET_SITTING', { sitting: p.state === 'sit' });
+  }
+
+  // P1-4.1（P1-4.8 併入）：坐下期間每 500ms 送一次 REST_TICK，由 reducer 結算 SP 回復（站起即停）。
+  // 定位：SP 供未來技能消耗，坐下回復＝技能回復手段；普攻不扣 SP（P1-4.7 裁決）不受影響。
+  pumpRest(delta) {
+    const p = this.player;
+    if (!p || p.state !== 'sit') { this._restT = 0; return; }
+    this._restT = (this._restT || 0) + delta;
+    if (this._restT < 500) return;
+    this._restT = 0;
+    const r = store.dispatch('REST_TICK', {});
+    if (!r.rejected) {
+      const pl = store.player();
+      if (pl) { p.sp = pl.sp; p.hp = pl.hp; }
+      if ((r.events || []).some(e => e.type === 'SP_REGEN')) this.drawBars();
+    }
+  }
+
+  // P1-4.1（P1-4.8 併入）：回城補箭提示（野外 enterPlaza 收到 ARROWS_REFILLED 時掛在 window 上，進廣場且標題關閉後顯示）
+  maybeShowRefillNotice() {
+    if (!window.__YY_REFILL_NOTICE || this.refillNotice) return;
+    const el = document.getElementById('yy-intro');
+    if (el && el.style.display !== 'none') return; // 標題畫面還開著：等關掉再顯示，不被 DOM 蓋住白燒
+    const n = window.__YY_REFILL_NOTICE;
+    window.__YY_REFILL_NOTICE = null;
+    const bt = this.add.text(this.scale.width / 2, 118, n.text, {
+      fontFamily: 'sans-serif', fontSize: '15px', fontStyle: 'bold', color: '#FFF6D8',
+      backgroundColor: 'rgba(70,58,90,0.78)', padding: { x: 12, y: 7 }
+    }).setOrigin(0.5).setScrollFactor(0).setDepth(10060);
+    this.refillNotice = bt;
+    this.tweens.add({ targets: bt, alpha: 0, delay: 4200, duration: 800, onComplete: () => { bt.destroy(); if (this.refillNotice === bt) this.refillNotice = null; } });
   }
 
   tryHurt() {
@@ -1713,8 +1791,9 @@ class PlazaScene extends Phaser.Scene {
       }
       for (const a of this.arrows) if (a.dead && a.glowImg) { a.glowImg.destroy(); a.glowImg = null; }
       this.arrows = this.arrows.filter(a => !a.dead);
-      // SP 緩回
-      if (p.sp < p.maxSp) { p.sp = Math.min(p.maxSp, p.sp + dt * 4); if ((time & 15) === 0) this.drawBars(); }
+      // P1-4.1（P1-4.8 併入）：坐下回復改走 reducer REST_TICK（舊版視圖假回復 dt*4 已移除——顯示與 store 從此同源）
+      this.pumpRest(delta);
+      this.maybeShowRefillNotice();
       // ---- P1：位置同步進 reducer（MOVE 節流 200ms）＋任務/傳送觸發判定（格子座標）
       this.moveSyncT += delta;
       const [pgx, pgy] = worldToGrid(p.x, p.y);
@@ -2279,10 +2358,12 @@ class FieldScene extends Phaser.Scene {
       if (r.rejected.reason === 'OUT_OF_RANGE') this.floatText(view.container.x, view.container.y - 100, '太遠了', '#FFFFFF', '16px');
       else if (r.rejected.reason === 'TOO_CLOSE') this.floatText(view.container.x, view.container.y - 100, '太近了', '#FFFFFF', '16px');
       // P1-4.7 規則變更後：普攻 INSUFFICIENT_RESOURCE 只會來自箭矢不足（SP 不再擋箭）；
+      // P1-4.8：缺箭改走 resFeedback（警示色＋音效＋微震，與蓄力前預檢同口徑）；
       // 照 reducer 回傳的 need/have 分辨，未來技能 SP 不足仍顯示 SP 不足
       else if (r.rejected.reason === 'INSUFFICIENT_RESOURCE') {
         const noArrows = r.rejected.have && r.rejected.need && r.rejected.have.arrows < r.rejected.need.arrows;
-        this.floatText(this.player.x, this.player.y - 150, noArrows ? '箭矢不足' : 'SP 不足', '#FFFFFF', '13px');
+        if (noArrows) this.resFeedback('arrows');
+        else this.floatText(this.player.x, this.player.y - 150, 'SP 不足', '#FFFFFF', '13px');
       }
       return r;
     }
@@ -2308,6 +2389,16 @@ class FieldScene extends Phaser.Scene {
         const claim = store.dispatch('CLAIM_REWARD', { rewardId: ev.rewardId });
         this.handleClaimEvents(claim.events, view);
         store.save();
+      }
+    }
+    // P1-4.8（源 P1-4.1、照新前提修訂）：箭矢耗盡/低量提醒 latch——歸零跳一次、低於 20 跳一次
+    // （帶實際剩量），值回升時於 checkZoneWarnings 重置。P1-4.1 原版的 SP 歸零提醒不移植
+    // （普攻不扣 SP，SP 不會因射箭耗盡；SP 未來由技能消耗、屆時另定提醒）。
+    {
+      const plNow = store.player();
+      if (plNow) {
+        if (plNow.arrows <= 0 && !this._arrowZeroWarned) { this._arrowZeroWarned = true; this.warnFloat('箭用完了！回新章城免費補箭（P1 暫定）'); testLog.zeroWarnings = testLog.zeroWarnings || []; testLog.zeroWarnings.push('arrows'); }
+        else if (plNow.arrows > 0 && plNow.arrows < 20 && !this._arrowLowWarned) { this._arrowLowWarned = true; this.warnFloat(`箭剩不多：只剩 ×${Math.floor(plNow.arrows)}，差不多該回城補箭了`); testLog.lowWarnings = testLog.lowWarnings || []; testLog.lowWarnings.push({ arrows: plNow.arrows }); }
       }
     }
     this.refreshFieldHUD();
@@ -2351,6 +2442,13 @@ class FieldScene extends Phaser.Scene {
   startChargeF() {
     const p = this.player;
     if (this.time.now < this.shootCd || p.state === 'sit' || p.state === 'hurt' || this.charge) return;
+    // P1-4.1（P1-4.8 併入，照新前提修訂）：蓄力前預檢 store 資源——不足直接回饋、不進蓄力
+    // （舊版要等箭命中才被 reducer 拒、回饋太晚）。普攻不扣 SP 後只查箭矢；SP 檢查保留查表
+    // 形式，未來技能 cost.mp>0 時自動生效。
+    const pl = store.player();
+    const cost = (window.YY_TABLES.skills.wind_shot || {}).cost || { arrows: 1, mp: 0 };
+    if (pl && pl.arrows < cost.arrows) { this.resFeedback('arrows'); return; }
+    if (pl && pl.sp < cost.mp) { this.resFeedback('sp'); return; }
     this.charge = { t: 0, max: 0.65, tier: 0, maxCue: false };
     p.state = 'charge';
     this.applyChargeFrameF(0);
@@ -2400,6 +2498,75 @@ class FieldScene extends Phaser.Scene {
     if (p.state === 'charge' || p.state === 'shoot' || p.state === 'hurt') return;
     if (p.state === 'sit') { p.state = 'idle'; this.setPoseF('idle'); }
     else { p.state = 'sit'; p.vx = 0; p.vy = 0; this.setPoseF('sit'); }
+    // P1-4.1（P1-4.8 併入）：坐下/站起同步進 reducer（同廣場）
+    store.dispatch('SET_SITTING', { sitting: p.state === 'sit' });
+  }
+
+  // P1-4.1（P1-4.8 併入）：坐下期間每 500ms 送一次 REST_TICK，由 reducer 結算 SP 回復（同廣場 pumpRest）
+  pumpRestF(delta) {
+    const p = this.player;
+    if (!p || p.state !== 'sit') { this._restT = 0; return; }
+    this._restT = (this._restT || 0) + delta;
+    if (this._restT < 500) return;
+    this._restT = 0;
+    const r = store.dispatch('REST_TICK', {});
+    if (!r.rejected) {
+      const pl = store.player();
+      if (pl) { p.sp = pl.sp; p.hp = pl.hp; }
+      if ((r.events || []).some(e => e.type === 'SP_REGEN')) this.refreshFieldHUD();
+    }
+  }
+
+  // P1-4.1（P1-4.8 併入）：提醒浮字（帶音效，與一般浮字區隔的警示色）＋測試紀錄
+  warnFloat(msg) {
+    this.floatText(this.player.x, this.player.y - 168, msg, '#FFB3A0', '14px');
+    this.tone(210, 130, 0.15, 'sawtooth', 0.045);
+    this.lastWarnText = msg;
+  }
+
+  // P1-4.1（P1-4.8 併入，照新前提修訂）：資源不足回饋（蓄力前預檢用）——文字＋音效＋微震，800ms 節流防按住連跳。
+  // 普攻不扣 SP（P1-4.7 裁決）後預檢只查箭矢；'sp' 分支保留給未來技能（屆時 cost.mp>0 才會走到）。
+  resFeedback(kind) {
+    const now = this.time.now;
+    if (this._resFbCd && now < this._resFbCd) return;
+    this._resFbCd = now + 800;
+    const msg = kind === 'arrows' ? '沒有箭了！回新章城補箭吧' : 'SP 不足，坐下休息回復吧';
+    this.floatText(this.player.x, this.player.y - 150, msg, '#FFB3A0', '15px');
+    this.tone(170, 85, 0.16, 'sawtooth', 0.06);
+    this.shake(60, 0.002);
+    testLog.resFeedback = testLog.resFeedback || [];
+    testLog.resFeedback.push({ kind, msg, t: now });
+    this.lastResFeedback = { kind, msg };
+  }
+
+  // P1-4.1（P1-4.8 併入）：野外分區（邊界讀 maps zones 表 deep.gxFrom）
+  fieldZone() {
+    const pl = store.player();
+    if (!pl || pl.pos.scene !== 'windbell_field') return null;
+    const deep = window.YY_TABLES.maps.windbell_field.zones.deep;
+    return pl.pos.gx >= (deep.gxFrom || 29) ? 'deep' : 'near';
+  }
+  // P1-4.8 修訂版（源 P1-4.1 checkZoneWarnings，SP 口徑改箭矢）：進刺殼窪地且剩箭 < arrowWarnBelow
+  // （maps 表、現行 20）→ 提醒一次（帶實際剩量）；箭矢低量/歸零 latch 於值回升時重置。
+  // P1-4.1 原版的 SP 門檻（深 24/近 12）與 SP 歸零提醒不移植（普攻不扣 SP、SP 不再耗盡於射箭）。
+  checkZoneWarnings() {
+    const pl = store.player();
+    if (!pl) return;
+    if (pl.arrows > 0) this._arrowZeroWarned = false;
+    if (pl.arrows >= 20) this._arrowLowWarned = false;
+    const z = this.fieldZone();
+    if (!z) return;
+    if (this._zone === undefined) { this._zone = z; return; } // 進場首查只記錄、不提醒
+    if (z === this._zone) return;
+    this._zone = z;
+    if (z !== 'deep') return;
+    const zones = window.YY_TABLES.maps.windbell_field.zones;
+    const th = zones.deep.arrowWarnBelow;
+    if (th === undefined || pl.arrows >= th) return;
+    const msg = `提醒：前面是刺殼窪地，蟲殼硬、費箭——你只剩箭 ×${Math.floor(pl.arrows)}（建議備 ${th} 支以上再進）`;
+    this.warnFloat(msg);
+    testLog.zoneWarnings = testLog.zoneWarnings || [];
+    testLog.zoneWarnings.push({ zone: z, arrows: pl.arrows, msg });
   }
 
   // ---------- HUD：雙軌經驗條＋數字（雪兒格式：現量/需求量並列） ----------
@@ -2450,7 +2617,7 @@ class FieldScene extends Phaser.Scene {
     ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 超出射程打不到，靠近一點 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.7', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.8', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildFieldTouch(ui);
     this._fieldHudPending = true; // B2：首次 refreshFieldHUD 延後到第一個 update frame（同廣場 'cut' 競態）
@@ -2462,6 +2629,11 @@ class FieldScene extends Phaser.Scene {
     if (!pl || !this.nameText) return;
     const EXP = window.YY_TABLES.exp;
     const p = this.player;
+    // P1-4.1（P1-4.8 併入）：視圖 HP/SP 先全量同步回 store 實際值——下方條與數字皆讀 p，同步後恆等於 store。
+    // 野外全量同步安全且必要：怪物傷害走 reducer MONSTER_ATTACK 扣 store HP，本同步保證扣血
+    // 即時顯示（onPlayerHit 另直接寫入 p.hp 雙保險）；廣場的「store 值有變才採用」口徑只適用
+    // 廣場視圖層 tryHurt 假扣血，不移植到野外（取捨依任務書：怪物扣血即時可見為準）。
+    p.hp = pl.hp; p.maxHp = pl.maxHp; p.sp = pl.sp; p.maxSp = pl.maxSp;
     this.nameText.setText(`${pl.name}  Base Lv.${pl.baseLevel} / Job Lv.${pl.jobLevel}`);
     const bar = (g, x, y, w, ratio, color) => {
       g.clear();
@@ -2478,7 +2650,7 @@ class FieldScene extends Phaser.Scene {
     this.spText.setText(`SP ${Math.ceil(p.sp)}/${p.maxSp}`);
     this.baseExpText.setText(`Base 經驗 ${pl.baseExp}/${bn === null ? 'MAX' : bn}`);
     this.jobExpText.setText(`Job 經驗 ${pl.jobExp}/${jn === null ? 'MAX' : jn}`);
-    this.goldText.setText(`金幣 ${pl.gold} ・ 絨毛球 ×${pl.inventory.fluff_ball || 0} ・ 新手藥水 ×${pl.inventory.potion_red || 0}`);
+    this.goldText.setText(`金幣 ${pl.gold} ・ 箭 ×${pl.arrows} ・ 絨毛球 ×${pl.inventory.fluff_ball || 0} ・ 新手藥水 ×${pl.inventory.potion_red || 0}`);
     this._fieldHudRetried = false;
     } catch (e) {
       if (!this._fieldHudRetried) { this._fieldHudRetried = true; this._fieldHudPending = true; }
@@ -2533,6 +2705,9 @@ class FieldScene extends Phaser.Scene {
     // 換算後約 1.69 格，穩在觸發外；另加場景入場 transitionCd 寬限雙保險（見兩場景 update）。
     const r = store.dispatch('ENTER_MAP', { scene: 'plaza', gx: 24, gy: 32.5 });
     if (r.rejected) return false;
+    // P1-4.1（P1-4.8 併入）：補箭事件 → 廣場進場顯示明示（暫定機制要講明）
+    const refill = ((r && r.events) || []).find(e => e.type === 'ARROWS_REFILLED');
+    if (refill) window.__YY_REFILL_NOTICE = { from: refill.from, to: refill.to, text: `箭矢已補滿 ×${refill.to}（P1 暫定：回城免費補箭）` };
     store.save();
     this.scene.start('plaza');
     return true;
@@ -2662,8 +2837,8 @@ class FieldScene extends Phaser.Scene {
       }
       for (const a of this.arrows) if (a.dead && a.glowImg) { a.glowImg.destroy(); a.glowImg = null; }
       this.arrows = this.arrows.filter(a => !a.dead);
-      // SP 緩回（僅視覺層顯示；reducer 內 SP 於升級時回滿，消耗/回復寫回為下一包課題）
-      if (p.state === 'sit' && p.sp < p.maxSp) { p.sp = Math.min(p.maxSp, p.sp + dt * 10); }
+      // P1-4.1（P1-4.8 併入）：坐下回復改走 reducer REST_TICK（舊版視圖假回復 p.sp += dt*10 已移除，store 為唯一來源）
+      this.pumpRestF(delta);
       // 位置同步（MOVE 節流）＋回城傳送
       this.moveSyncT += delta;
       const [pgx, pgy] = this.fWorldToGrid(p.x, p.y);
@@ -2674,6 +2849,7 @@ class FieldScene extends Phaser.Scene {
           store.dispatch('MOVE', { scene: 'windbell_field', gx: Math.round(pgx * 100) / 100, gy: Math.round(pgy * 100) / 100 });
         }
       }
+      this.checkZoneWarnings(); // P1-4.8：進刺殼窪地箭矢低量提醒（位置同步後判，200ms 節流同 MOVE）
       if (!AUTOTEST && this.portalPos && time > this.transitionCd) {
         if (Math.max(Math.abs(pgx - this.portalPos.gx), Math.abs(pgy - this.portalPos.gy)) < 0.9) {
           this.transitionCd = time + 3000;
@@ -2856,7 +3032,7 @@ function runAutotest(scene) {
       R.pass.profileUI = R.detail.profileUI.labelText === scene.profile.name
         && (R.detail.profileUI.panelName || '').indexOf(scene.profile.name) === 0
         && R.detail.profileUI.ringExists && R.detail.profileUI.markerExists
-        && R.detail.profileUI.versionText === 'P1-4.7' && ptrTotal >= 3;
+        && R.detail.profileUI.versionText === 'P1-4.8' && ptrTotal >= 3;
       // ⑩ P1 創角姓名驗證（v1.1 文案）：長度/空白/符號三類
       {
         const V = window.__YY_VALIDATE_NAME;
@@ -3097,7 +3273,7 @@ function runAutotest(scene) {
 // 核心模組就不起 Phaser，改呼叫 HTML 的 __YY_LOAD_FAIL 顯示友善錯誤頁（重新載入/清除存檔）。
 const __yyMissing = [];
 if (!window.Phaser) __yyMissing.push('phaser.min.js');
-for (const k of ['maps', 'jobs', 'skills', 'monsters', 'drops', 'items', 'exp', 'quests']) {
+for (const k of ['maps', 'jobs', 'skills', 'monsters', 'drops', 'items', 'exp', 'quests', 'dialogues']) {
   if (!window.YY_TABLES || !window.YY_TABLES[k]) __yyMissing.push('data/' + k + '.js');
 }
 if (!window.YY_RNG) __yyMissing.push('core/rng.js');
