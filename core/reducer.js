@@ -157,15 +157,17 @@
       baseExp: reward.baseExp, jobExp: reward.jobExp, gold: reward.gold || 0, drops: reward.drops || []
     }];
     // 升級（Base/Job 分開逐級扣減；升級回滿 HP/SP，比照 RO 升級回復慣例）
+    // P0 兜底：exp 表缺失時不升級也不崩潰（缺檔由 boot 檢查導向錯誤頁）
+    const EXP = TABLES.exp || { maxLevel: 1 };
     let leveled = false;
-    while (p.baseLevel < TABLES.exp.maxLevel) {
-      const need = TABLES.exp[p.baseLevel] && TABLES.exp[p.baseLevel].baseNext;
+    while (p.baseLevel < EXP.maxLevel) {
+      const need = EXP[p.baseLevel] && EXP[p.baseLevel].baseNext;
       if (need === undefined || p.baseExp < need) break;
       p.baseExp -= need; p.baseLevel++; leveled = true;
       events.push({ type: 'LEVEL_UP_BASE', commandId: command.commandId, level: p.baseLevel });
     }
-    while (p.jobLevel < TABLES.exp.maxLevel) {
-      const need = TABLES.exp[p.jobLevel] && TABLES.exp[p.jobLevel].jobNext;
+    while (p.jobLevel < EXP.maxLevel) {
+      const need = EXP[p.jobLevel] && EXP[p.jobLevel].jobNext;
       if (need === undefined || p.jobExp < need) break;
       p.jobExp -= need; p.jobLevel++; leveled = true;
       events.push({ type: 'LEVEL_UP_JOB', commandId: command.commandId, level: p.jobLevel });

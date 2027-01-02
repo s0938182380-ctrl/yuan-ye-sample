@@ -8,14 +8,22 @@
       maps: require('../data/maps.js')
     };
   } else {
-    TABLES = root.YY_TABLES;
+    TABLES = root.YY_TABLES || {};
   }
 
+  // P0 兜底（2027-01-02 波綠驗收退回）：資料表缺失（快取混用/載入失敗）不得整頁崩潰。
+  // 原寫法 TABLES.jobs.wind_archer 在 jobs 未載入時直接 TypeError → 純綠底死頁。
+  // 改：缺表用內建預設值建 state，真正的「缺檔」由 game.js boot 檢查導向友善錯誤頁。
+  const FALLBACK_JOB = {
+    baseStats: { strength: 3, agility: 10, vitality: 5, intelligence: 4, dexterity: 12, luck: 4 },
+    startingHp: 100, startingMp: 60, startingArrows: 200
+  };
   function createGameState({ seed = 1, name = '風射手', gender = 'F' } = {}) {
-    const job = TABLES.jobs.wind_archer;
-    const spawn = TABLES.maps.plaza.spawn;
+    const T = TABLES || {};
+    const job = (T.jobs && T.jobs.wind_archer) || FALLBACK_JOB;
+    const spawn = (T.maps && T.maps.plaza && T.maps.plaza.spawn) || { gx: 12, gy: 12 };
     const monsters = {};
-    for (const [mid, def] of Object.entries(TABLES.monsters)) {
+    for (const [mid, def] of Object.entries(T.monsters || {})) {
       (def.spawns || []).forEach((s, i) => {
         const instanceId = `${mid}#${i + 1}`;
         monsters[instanceId] = {
