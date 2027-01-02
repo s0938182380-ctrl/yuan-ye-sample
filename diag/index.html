@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>原野新章 — P1-4-DIAG 診斷版（iPhone 主畫面模式取證）</title>
+<style>
+  html, body { margin:0; padding:0; background:#2e2a3a; height:100%; height:100dvh; overflow:hidden; }
+  #game { position:fixed; inset:0; width:100%; height:100%; height:100dvh; z-index:0; }
+  canvas { display:block; margin:0 auto; }
+
+  /* 創角流程 overlay（標題→創角→進場）；P1 文案 v1.1（拾壹定稿） */
+  #yy-intro { position:fixed; inset:0; z-index:200; display:flex; align-items:center; justify-content:center;
+    background:linear-gradient(180deg, rgba(174,216,240,.96), rgba(232,246,227,.97) 70%, rgba(246,238,214,.97));
+    font-family:sans-serif; }
+  /* P1-3.1 標題層命中審計：圖層序 #game canvas(z:0) < #fsbtn(60) < #fstip(61) < #yy-intro(200) < #yy-error(300)。
+     #yy-error 隱藏時為 display:none、不攔截；#fsbtn/#fstip 在標題顯示期間位於 intro 之下（全螢幕鈕為
+     進場後使用，與 P1-2 行為一致）。intro 內控制項明示 pointer-events 與 touch-action，
+     確保任何尺寸下按鈕可點、姓名 input 可點可輸入。 */
+  #yy-intro button, #yy-intro input { pointer-events:auto; touch-action:manipulation; }
+  .yy-card { width:min(92vw, 430px); text-align:center; padding:28px 22px 22px; box-sizing:border-box; }
+  .yy-logo { font-size:52px; font-weight:bold; letter-spacing:.14em; color:#5A4A5A; text-shadow:0 2px 0 #FFF9EE, 0 5px 14px rgba(90,74,90,.25); }
+  .yy-sub { margin-top:8px; font-size:14px; color:#7A6A7A; letter-spacing:.3em; }
+  .yy-logo2 { font-size:26px; font-weight:bold; color:#5A4A5A; letter-spacing:.2em; margin-bottom:16px; }
+  .yy-btn { display:block; width:100%; min-height:58px; margin-top:26px; border-radius:29px; border:2px solid #B08968;
+    background:#FFE9A8; color:#5A4A5A; font-size:21px; font-weight:bold; letter-spacing:.2em; cursor:pointer;
+    box-shadow:0 4px 0 #B08968; }
+  .yy-btn:active { transform:translateY(3px); box-shadow:0 1px 0 #B08968; }
+  .yy-btn-sub { background:#FFF9EE; font-size:17px; min-height:50px; margin-top:14px; }
+  /* P1-3 附修4：繼續旅程鈕文字不折行（字級由 JS 依內容自動縮到放得下） */
+  #yy-continue { white-space:nowrap; letter-spacing:.08em; }
+  .yy-link { display:inline-block; margin-top:16px; background:none; border:none; color:#8A7A6A; font-size:14px;
+    text-decoration:underline; cursor:pointer; }
+  .yy-name { width:100%; box-sizing:border-box; min-height:54px; border-radius:12px; border:2px solid #B08968;
+    background:#FFF9EE; color:#5A4A5A; font-size:19px; text-align:center; padding:6px 10px; outline:none; }
+  .yy-label { text-align:left; font-size:13px; color:#8A7A6A; margin:14px 0 6px; letter-spacing:.1em; }
+  .yy-gender { display:flex; gap:12px; }
+  .yy-gbtn { flex:1; min-height:50px; border-radius:12px; border:2px solid #C9BBA6; background:rgba(255,249,238,.7);
+    color:#8A7A6A; font-size:18px; font-weight:bold; cursor:pointer; }
+  .yy-gbtn.sel { border-color:#B08968; background:#FFE9A8; color:#5A4A5A; }
+  .yy-note { margin-top:12px; font-size:12px; color:#A08A6A; }
+  .yy-err { min-height:20px; margin-top:10px; font-size:14px; color:#C4503C; }
+  .yy-confirm-text { font-size:16px; color:#5A4A5A; line-height:1.7; margin-top:10px; }
+  #autotest-results { position:absolute; left:0; top:0; background:#fff; color:#000; font:12px monospace; white-space:pre-wrap; max-width:90%; z-index:99; }
+
+  /* P1-4-DIAG 診斷面板（僅診斷版有；唯讀顯示、pointer-events:none 不攔觸控；
+     z-index 500 高於 intro(200)/error(300)，冷啟動標題畫面也能截到） */
+  #yy-diag { position:fixed; left:calc(6px + env(safe-area-inset-left)); top:calc(6px + env(safe-area-inset-top));
+    z-index:500; pointer-events:none; background:rgba(10,8,20,.78); color:#B8FFC8;
+    font:10px/1.5 monospace; padding:6px 8px; border-radius:6px; max-width:78vw; white-space:pre;
+    max-height:calc(100dvh - 12px); overflow:hidden; }
+  #yy-diag .yy-diag-log { color:#FFE9A8; }
+  /* 診斷面板切換鈕（獨立 DOM 鈕、在全螢幕鈕下方；點它切換面板顯示/隱藏） */
+  #yy-diag-btn { position:fixed; top:calc(66px + env(safe-area-inset-top)); right:calc(10px + env(safe-area-inset-right));
+    z-index:501; width:40px; height:40px; border-radius:50%; border:2px solid rgba(120,200,140,.9);
+    background:rgba(10,30,16,.85); color:#B8FFC8; font-size:17px; line-height:1; cursor:pointer;
+    pointer-events:auto; touch-action:manipulation; }
+</style>
+
+<script>
+/* P0 載入守衛（2027-01-02）：新舊檔快取混用/資料表載入失敗時，不再整頁崩潰剩純綠底——
+   改顯示友善錯誤頁（重新載入為主鈕並自動聚焦；清除存檔為次鈕、需二次確認）。
+   game.js boot 成功會呼叫 __YY_MARK_BOOTED；boot 前的 script 載入錯誤/執行錯誤/逾時都會導向錯誤頁。 */
+(function () {
+  var booted = false;
+  window.__YY_MARK_BOOTED = function () {
+    booted = true;
+    var el = document.getElementById('yy-error');
+    if (el) el.style.display = 'none';
+  };
+  window.__YY_LOAD_FAIL = function (reason) {
+    var el = document.getElementById('yy-error');
+    if (!el) { window.__YY_PENDING_FAIL = reason; return; }
+    el.style.display = 'flex';
+    var d = document.getElementById('yy-error-detail');
+    if (d && reason) d.textContent = '（錯誤代號：' + reason + '）';
+    var intro = document.getElementById('yy-intro');
+    if (intro) intro.style.display = 'none';
+    var rb = document.getElementById('yy-reload');
+    if (rb) rb.focus();
+  };
+  window.addEventListener('error', function (e) {
+    if (booted) return;
+    var t = e && e.target;
+    if (t && t.tagName === 'SCRIPT') { window.__YY_LOAD_FAIL('script-load'); return; }
+    if (e && e.message) window.__YY_LOAD_FAIL('boot-error');
+  }, true);
+  window.addEventListener('load', function () {
+    setTimeout(function () { if (!booted) window.__YY_LOAD_FAIL('boot-timeout'); }, 9000);
+  });
+  document.addEventListener('DOMContentLoaded', function () {
+    if (window.__YY_PENDING_FAIL) window.__YY_LOAD_FAIL(window.__YY_PENDING_FAIL);
+    var rb = document.getElementById('yy-reload');
+    var wb = document.getElementById('yy-wipe');
+    if (rb) rb.addEventListener('click', function () { location.reload(); });
+    if (wb) wb.addEventListener('click', function () {
+      if (wb.dataset.armed) {
+        try { localStorage.removeItem('yuan-ye-save-v1'); localStorage.removeItem('yuan-ye-profile'); } catch (e) {}
+        location.reload();
+      } else {
+        wb.dataset.armed = '1';
+        wb.textContent = '真的要清除嗎？再按一次確認';
+        setTimeout(function () { delete wb.dataset.armed; wb.textContent = '清除存檔'; }, 5000);
+      }
+    });
+  });
+})();
+</script>
+</head>
+<body>
+
+<div id="yy-error" style="display:none; position:fixed; inset:0; z-index:300; align-items:center; justify-content:center; background:linear-gradient(180deg, rgba(174,216,240,.97), rgba(246,238,214,.98)); font-family:sans-serif;">
+  <div class="yy-card">
+    <div class="yy-logo2">哎呀，風鈴的聲音斷掉了</div>
+    <div class="yy-confirm-text">遊戲資料沒有載完整，畫面才會停在這裡。<br>可能是網路不穩，也可能是瀏覽器存到了舊檔案、新舊版本混在一起。<br><br>先按「重新載入」試一次，通常就會恢復；<br>如果試了還是一樣，再用「清除存檔」重新開始——清除後舊角色會不見喔，要想清楚。</div>
+    <div class="yy-err" id="yy-error-detail"></div>
+    <button class="yy-btn" id="yy-reload">重新載入</button>
+    <button class="yy-btn yy-btn-sub" id="yy-wipe">清除存檔</button>
+  </div>
+</div>
+<div id="game"></div>
+<div id="yy-intro">
+  <div class="yy-card" id="yy-title-card">
+    <div class="yy-logo">原野新章</div>
+    <div class="yy-sub">風鈴響起的地方</div>
+    <button class="yy-btn" id="yy-continue" style="display:none">繼續旅程</button>
+    <button class="yy-btn yy-btn-sub" id="yy-start">新註冊</button>
+  </div>
+  <div class="yy-card" id="yy-confirm-card" style="display:none">
+    <div class="yy-logo2">覆蓋舊紀錄？</div>
+    <div class="yy-confirm-text">已經有一段旅程了，用新角色註冊會覆蓋掉舊紀錄，要繼續嗎？</div>
+    <button class="yy-btn" id="yy-overwrite">覆蓋重來</button>
+    <button class="yy-btn yy-btn-sub" id="yy-keep">保留舊紀錄</button>
+  </div>
+  <div class="yy-card" id="yy-create-card" style="display:none">
+    <div class="yy-logo2">創建角色</div>
+    <div class="yy-label">旅人的名字</div>
+    <input class="yy-name" id="yy-name" maxlength="16" placeholder="輸入名字（2–8字）" autocomplete="off">
+    <div class="yy-label">性別</div>
+    <div class="yy-gender">
+      <button class="yy-gbtn" id="yy-g-m" type="button">男</button>
+      <button class="yy-gbtn sel" id="yy-g-f" type="button">女</button>
+    </div>
+    <div class="yy-note">外觀：風射手（先行版，之後開放更多外觀）</div>
+    <div class="yy-err" id="yy-err"></div>
+    <button class="yy-btn" id="yy-create">就是他了，出發！</button>
+    <br><button class="yy-link" id="yy-back">返回修改</button>
+  </div>
+</div>
+
+<script src="phaser.min.js?v=P1-4-DIAG"></script>
+<script src="data/maps.js?v=P1-4-DIAG"></script>
+<script src="data/jobs.js?v=P1-4-DIAG"></script>
+<script src="data/skills.js?v=P1-4-DIAG"></script>
+<script src="data/monsters.js?v=P1-4-DIAG"></script>
+<script src="data/drops.js?v=P1-4-DIAG"></script>
+<script src="data/items.js?v=P1-4-DIAG"></script>
+<script src="data/exp.js?v=P1-4-DIAG"></script>
+<script src="data/quests.js?v=P1-4-DIAG"></script>
+<script src="data/dialogues.js?v=P1-4-DIAG"></script>
+<script src="core/rng.js?v=P1-4-DIAG"></script>
+<script src="core/state.js?v=P1-4-DIAG"></script>
+<script src="core/reducer.js?v=P1-4-DIAG"></script>
+<script src="game.js?v=P1-4-DIAG"></script>
+
+<button id="fsbtn" title="全螢幕" style="position:fixed;top:calc(10px + env(safe-area-inset-top));right:calc(10px + env(safe-area-inset-right));z-index:60;width:48px;height:48px;border-radius:50%;border:2px solid rgba(176,137,104,.9);background:rgba(255,249,238,.88);color:#5A4A5A;font-size:22px;line-height:1;cursor:pointer;">⛶</button>
+<div id="fstip" style="display:none;position:fixed;left:50%;bottom:12%;transform:translateX(-50%);z-index:61;background:rgba(40,34,54,.92);color:#fff;font:14px sans-serif;padding:10px 14px;border-radius:10px;max-width:86%;text-align:center;"></div>
+<script>
+(function(){
+  var btn=document.getElementById('fsbtn'), tip=document.getElementById('fstip');
+  function showTip(msg){ tip.textContent=msg; tip.style.display='block'; setTimeout(function(){tip.style.display='none';},3600); }
+  btn.addEventListener('click', function(){
+    var el=document.documentElement;
+    if(document.fullscreenElement){ document.exitFullscreen(); return; }
+    if(el.requestFullscreen){ el.requestFullscreen().catch(function(){ showTip('全螢幕被瀏覽器拒絕，請改用橫拿手機或加入主畫面開啟'); }); }
+    else if(el.webkitRequestFullscreen){ el.webkitRequestFullscreen(); }
+    else { showTip('iPhone 的 Safari 不支援網頁全螢幕：請點分享鈕 →「加入主畫面」，再從主畫面開啟就是全螢幕'); }
+  });
+})();
+</script>
+
+<script>
+/* 入口流程（文案 v1.1・拾壹定稿；雙路徑為聖元 2027-01-02 改定）：
+   標題分兩路：有存檔→繼續旅程（帶角色名/等級）直接進場＋新註冊（創角送出時才跳覆蓋確認）；無存檔→只顯示新註冊。
+   存檔 key `yuan-ye-save-v1`（{version, profile, state}），遊戲端 store 負責 state 存取；
+   overlay 創角時只寫 profile（state 由遊戲端 boot 建立）。?skipintro=1 / ?autotest=1 略過。 */
+(function(){
+  // 姓名驗證（v1.1）：2–8 個可見字元；禁空白/控制字元/特殊符號（只准文字與數字）。
+  // 單機階段無中央唯一性，不做「名字已被使用」檢查（不放假錯誤）。
+  function validateName(raw) {
+    var name = raw == null ? '' : String(raw);
+    var chars = Array.from(name);
+    if (chars.length < 2 || chars.length > 8) return { ok: false, error: '名字要有 2–8 個字喔' };
+    if (/[\s\u0000-\u001F\u007F]/.test(name) || !/^[\p{L}\p{N}]+$/u.test(name)) {
+      return { ok: false, error: '名字裡不能有空格和特殊符號，換個寫法吧' };
+    }
+    return { ok: true, name: name };
+  }
+  window.__YY_VALIDATE_NAME = validateName;
+
+  var qs = new URLSearchParams(location.search);
+  var intro = document.getElementById('yy-intro');
+  if (qs.has('skipintro') || qs.has('autotest')) { intro.style.display = 'none'; return; }
+  var KEY = 'yuan-ye-save-v1';
+  var save = null;
+  try { save = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+  if (!save || save.version !== 1 || !save.profile || !save.profile.name) save = null;
+  if (save) window.__YY_PROFILE = save.profile;
+  var gender = save ? (save.profile.gender || 'F') : 'F';
+  var titleCard = document.getElementById('yy-title-card');
+  var confirmCard = document.getElementById('yy-confirm-card');
+  var createCard = document.getElementById('yy-create-card');
+  var nameInput = document.getElementById('yy-name');
+  var err = document.getElementById('yy-err');
+  var gM = document.getElementById('yy-g-m'), gF = document.getElementById('yy-g-f');
+  function setGender(g) { gender = g; gM.classList.toggle('sel', g === 'M'); gF.classList.toggle('sel', g === 'F'); }
+  setGender(gender);
+  function show(card) {
+    titleCard.style.display = card === titleCard ? '' : 'none';
+    confirmCard.style.display = card === confirmCard ? '' : 'none';
+    createCard.style.display = card === createCard ? '' : 'none';
+  }
+  function enterGame(p) {
+    window.__YY_PROFILE = p;
+    try { window.dispatchEvent(new CustomEvent('yy-profile', { detail: p })); } catch (e) {}
+    intro.style.display = 'none';
+  }
+  // 雙路徑入口（聖元 2027-01-02 改定）：有存檔→「繼續旅程（角色名・等級）」主鈕直接續接＋「新註冊」次鈕；
+  // 無存檔→只顯示新註冊。新註冊走創角表單，送出時才跳覆蓋確認（不再一進門就被迫重走註冊）。
+  var contBtn = document.getElementById('yy-continue');
+  if (save) {
+    contBtn.style.display = '';
+    var lv = save.state && save.state.player ? save.state.player.baseLevel : null;
+    contBtn.textContent = '繼續旅程（' + save.profile.name + (lv ? '・Base Lv.' + lv : '') + '）';
+    // P1-3 附修4（吉兒複測：文字折行）：nowrap 後若內容仍放不下（長名字＋高 Lv），自動縮字級到放得下為止
+    var cfs = 21;
+    contBtn.style.fontSize = cfs + 'px';
+    while (cfs > 12 && contBtn.scrollWidth > contBtn.clientWidth) { cfs -= 1; contBtn.style.fontSize = cfs + 'px'; }
+  }
+  contBtn.addEventListener('click', function(){ if (save) enterGame(save.profile); });
+  document.getElementById('yy-start').addEventListener('click', function(){
+    show(createCard); setTimeout(function(){ nameInput.focus(); }, 60);
+  });
+  var pendingProfile = null;
+  function commitCreate(p) {
+    try { localStorage.setItem(KEY, JSON.stringify({ version: 1, profile: p, state: null })); } catch (e) {}
+    save = { version: 1, profile: p, state: null };
+    enterGame(p);
+  }
+  document.getElementById('yy-keep').addEventListener('click', function(){ pendingProfile = null; show(titleCard); });
+  document.getElementById('yy-overwrite').addEventListener('click', function(){
+    if (pendingProfile) { var p = pendingProfile; pendingProfile = null; commitCreate(p); }
+  });
+  document.getElementById('yy-back').addEventListener('click', function(){ show(titleCard); });
+  gM.addEventListener('click', function(){ setGender('M'); });
+  gF.addEventListener('click', function(){ setGender('F'); });
+  document.getElementById('yy-create').addEventListener('click', function(){
+    var v = validateName(nameInput.value);
+    if (!v.ok) { err.textContent = v.error; nameInput.focus(); return; }
+    var profile = { name: v.name, gender: gender };
+    if (save) { pendingProfile = profile; show(confirmCard); return; } // 有舊存檔：送出前覆蓋確認
+    commitCreate(profile);
+  });
+  nameInput.addEventListener('keydown', function(e){ if (e.key === 'Enter') document.getElementById('yy-create').click(); });
+})();
+</script>
+<script src="diag.js?v=P1-4-DIAG"></script>
+</body>
+</html>
