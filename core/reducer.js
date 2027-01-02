@@ -80,6 +80,8 @@
     if (lastUsed !== undefined && command.tick - lastUsed < skill.cooldownTicks) {
       return reject(state, command, 'COOLDOWN_NOT_READY', { readyAtTick: lastUsed + skill.cooldownTicks, tick: command.tick });
     }
+    // P1-4.7 規則變更（聖元裁決）：普攻 wind_shot 的 SP 成本經資料表定為 0——SP=0 也能射、
+    // 只看箭數；判定式保留查表形式，未來技能填 mp>0 即自動恢復 SP 門檻（不需改邏輯）。
     if (state.player.arrows < skill.cost.arrows || state.player.sp < skill.cost.mp) {
       return reject(state, command, 'INSUFFICIENT_RESOURCE', {
         need: { ...skill.cost },
@@ -233,6 +235,58 @@
     };
   }
 
+  // ---- MONSTER_ATTACK（P1-4.7）：怪物打玩家——AI/索敵/前搖在視圖層，傷害擲骰與扣血在此結算 ----
+  // monsterPos 同 ATTACK：單機階段怪物位置由客戶端回報（P3 改伺服器權威）。
+  // 距離容差 +0.6 格：玩家位置以 MOVE 節流（200ms）同步，移動中會有落差；真正的貼身
+  // 判定在視圖層以即時座標把關，此處只做合理性上限檢查。
+  // 玩家防禦：尚無防具/防禦系統，恆 0（數值平衡以 HP 100、零防為基準，見 monsters 表註）。
+  function handleMonsterAttack(state, command) {
+    const target = state.monsters[command.targetId];
+    if (!target) return reject(state, command, 'UNKNOWN_TARGET');
+    if (!target.alive) return reject(state, command, 'TARGET_DEAD');
+    if (target.scene !== state.player.pos.scene) return reject(state, command, 'WRONG_SCENE');
+    if (state.player.hp <= 0) return reject(state, command, 'PLAYER_DEAD');
+    const def = TABLES.monsters[target.monsterId];
+    if (!def || !def.atk) return reject(state, command, 'MONSTER_CANNOT_ATTACK');
+    const mPos = command.monsterPos && isFinite(command.monsterPos.gx) && isFinite(command.monsterPos.gy)
+      ? command.monsterPos : target;
+    const distance = chebyshev(state.player.pos, mPos);
+    const range = def.atkRange || 1.1;
+    if (distance > range + 0.6) return reject(state, command, 'OUT_OF_RANGE', { distance, range });
+
+    const next = structuredClone(state);
+    const dmgRoll = roll(next);
+    const damage = Math.max(1, def.atk.base + Math.floor(dmgRoll * def.atk.variance));
+    next.player.hp = Math.max(0, next.player.hp - damage);
+    const events = [{
+      type: 'MONSTER_ATTACK_HIT', commandId: command.commandId,
+      targetId: target.instanceId, damage, playerHpAfter: next.player.hp
+    }];
+    if (next.player.hp === 0) {
+      // B6 定案：死亡不扣經驗、回廣場復活（REVIVE 指令執行）；durabilityLossPct 僅供
+      // 顯示層帶出「耐久 −5%」系統訊息——裝備耐久系統未實作，state 不存耐久、不扣任何物品。
+      events.push({ type: 'PLAYER_DIED', commandId: command.commandId, targetId: target.instanceId, durabilityLossPct: 5 });
+    }
+    next.tick = Math.max(next.tick, command.tick || 0);
+    next.processedCommandIds.push(command.commandId);
+    return { state: next, events };
+  }
+
+  // ---- REVIVE（P1-4.7，B6 定案）：死亡後回聽鈴廣場復活點、HP 滿血；不扣經驗/金幣/物品 ----
+  function handleRevive(state, command) {
+    if (state.player.hp > 0) return reject(state, command, 'NOT_DEAD');
+    const spawn = TABLES.maps.plaza.spawn;
+    const next = structuredClone(state);
+    next.player.pos = { scene: 'plaza', gx: spawn.gx, gy: spawn.gy };
+    next.player.hp = next.player.maxHp;
+    next.tick = Math.max(next.tick, command.tick || 0);
+    next.processedCommandIds.push(command.commandId);
+    return {
+      state: next,
+      events: [{ type: 'PLAYER_REVIVED', commandId: command.commandId, scene: 'plaza', gx: spawn.gx, gy: spawn.gy, durabilityLossPct: 5 }]
+    };
+  }
+
   // ---- RESPAWN：時間到把死亡怪物復活（客戶端定時呼叫；now 由指令帶入保持確定性） ----
   function handleRespawn(state, command) {
     const due = Object.values(state.monsters).filter(m => !m.alive && command.now >= m.respawnAt);
@@ -268,6 +322,8 @@
       case 'QUEST_ACCEPT': return handleQuestAccept(state, command);
       case 'QUEST_TRIGGER': return handleQuestTrigger(state, command);
       case 'RESPAWN': return handleRespawn(state, command);
+      case 'MONSTER_ATTACK': return handleMonsterAttack(state, command);
+      case 'REVIVE': return handleRevive(state, command);
       default: return reject(state, command, 'UNKNOWN_COMMAND_TYPE');
     }
   }
