@@ -3,16 +3,21 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>原野新章 — P1-3 單機版（風鈴原野／雙軌經驗）</title>
+<title>原野新章 — P1-3.1 單機版（風鈴原野／雙軌經驗）</title>
 <style>
   html, body { margin:0; padding:0; background:#2e2a3a; height:100%; height:100dvh; overflow:hidden; }
-  #game { position:fixed; inset:0; width:100%; height:100%; height:100dvh; }
+  #game { position:fixed; inset:0; width:100%; height:100%; height:100dvh; z-index:0; }
   canvas { display:block; margin:0 auto; }
 
   /* 創角流程 overlay（標題→創角→進場）；P1 文案 v1.1（拾壹定稿） */
   #yy-intro { position:fixed; inset:0; z-index:200; display:flex; align-items:center; justify-content:center;
     background:linear-gradient(180deg, rgba(174,216,240,.96), rgba(232,246,227,.97) 70%, rgba(246,238,214,.97));
     font-family:sans-serif; }
+  /* P1-3.1 標題層命中審計：圖層序 #game canvas(z:0) < #fsbtn(60) < #fstip(61) < #yy-intro(200) < #yy-error(300)。
+     #yy-error 隱藏時為 display:none、不攔截；#fsbtn/#fstip 在標題顯示期間位於 intro 之下（全螢幕鈕為
+     進場後使用，與 P1-2 行為一致）。intro 內控制項明示 pointer-events 與 touch-action，
+     確保任何尺寸下按鈕可點、姓名 input 可點可輸入。 */
+  #yy-intro button, #yy-intro input { pointer-events:auto; touch-action:manipulation; }
   .yy-card { width:min(92vw, 430px); text-align:center; padding:28px 22px 22px; box-sizing:border-box; }
   .yy-logo { font-size:52px; font-weight:bold; letter-spacing:.14em; color:#5A4A5A; text-shadow:0 2px 0 #FFF9EE, 0 5px 14px rgba(90,74,90,.25); }
   .yy-sub { margin-top:8px; font-size:14px; color:#7A6A7A; letter-spacing:.3em; }
@@ -130,20 +135,20 @@
   </div>
 </div>
 
-<script src="assets_data.js?v=P1-3"></script>
-<script src="phaser.min.js?v=P1-3"></script>
-<script src="data/maps.js?v=P1-3"></script>
-<script src="data/jobs.js?v=P1-3"></script>
-<script src="data/skills.js?v=P1-3"></script>
-<script src="data/monsters.js?v=P1-3"></script>
-<script src="data/drops.js?v=P1-3"></script>
-<script src="data/items.js?v=P1-3"></script>
-<script src="data/exp.js?v=P1-3"></script>
-<script src="data/quests.js?v=P1-3"></script>
-<script src="core/rng.js?v=P1-3"></script>
-<script src="core/state.js?v=P1-3"></script>
-<script src="core/reducer.js?v=P1-3"></script>
-<script src="game.js?v=P1-3"></script>
+<script src="assets_data.js?v=P1-3.1"></script>
+<script src="phaser.min.js?v=P1-3.1"></script>
+<script src="data/maps.js?v=P1-3.1"></script>
+<script src="data/jobs.js?v=P1-3.1"></script>
+<script src="data/skills.js?v=P1-3.1"></script>
+<script src="data/monsters.js?v=P1-3.1"></script>
+<script src="data/drops.js?v=P1-3.1"></script>
+<script src="data/items.js?v=P1-3.1"></script>
+<script src="data/exp.js?v=P1-3.1"></script>
+<script src="data/quests.js?v=P1-3.1"></script>
+<script src="core/rng.js?v=P1-3.1"></script>
+<script src="core/state.js?v=P1-3.1"></script>
+<script src="core/reducer.js?v=P1-3.1"></script>
+<script src="game.js?v=P1-3.1"></script>
 
 <button id="fsbtn" title="全螢幕" style="position:fixed;top:calc(10px + env(safe-area-inset-top));right:calc(10px + env(safe-area-inset-right));z-index:60;width:48px;height:48px;border-radius:50%;border:2px solid rgba(176,137,104,.9);background:rgba(255,249,238,.88);color:#5A4A5A;font-size:22px;line-height:1;cursor:pointer;">⛶</button>
 <div id="fstip" style="display:none;position:fixed;left:50%;bottom:12%;transform:translateX(-50%);z-index:61;background:rgba(40,34,54,.92);color:#fff;font:14px sans-serif;padding:10px 14px;border-radius:10px;max-width:86%;text-align:center;"></div>

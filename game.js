@@ -1,7 +1,12 @@
-/* 《原野新章》P1-3（standalone 冷啟動橫向觸控失效修復＋吉兒桌機複測四項＋Job 門檻 ×1.7 裁決，2027-01-02）
+/* 《原野新章》P1-3.1 熱修（2027-01-02）：P1-3 的 standalone 重排在實機退化（冷啟動橫向連標題層
+ *  DOM 鈕/input 都無反應、轉向也不再自癒、橫向射鈕恆觸發不了），撤掉 __yyRelayout 的 #game
+ *  px 釘定、回到純 CSS 尺寸驅動，只保留 boot settle／轉向後兩段觸發既有 refresh 路徑
+ *  （詳檔尾與 P1-REPORT-3.1.md）。
+ * 《原野新章》P1-3（standalone 冷啟動橫向觸控失效修復＋吉兒桌機複測四項＋Job 門檻 ×1.7 裁決，2027-01-02）
  *  修E standalone 橫向：主畫面 App 模式冷啟動落在橫向時觸控全滅（轉一次向就好）——boot 主動重排：
  *      量測 visualViewport（退回 innerWidth/Height）→ #game 尺寸釘實測 px → scale.refresh() 重建命中映射；
  *      load/rAF/短延遲/pageshow/可見性恢復多次冪等補跑，不等 resize/orientationchange 事件（詳檔尾與 P1-REPORT-3.md）。
+ *      ※ 此 px 釘定修法已被 P1-3.1 判定為實機退化主因並撤除，見上方熱修註記。
  *  附修1 對話中 X 鍵／Esc 也可關閉對話（原僅滑鼠點右上 X 鈕，吉兒桌機複測）。
  *  附修2 畫面版號改 P1-3 並加深色底（原白字在廣場淺色背景看不見，吉兒讀不到）。
  *  附修3 右上任務提示：CJK 文字改逐字折行（useAdvancedWrap）＋面板加高，不再溢出被切。
@@ -810,7 +815,7 @@ class PlazaScene extends Phaser.Scene {
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
     // v4 修4：畫面內版本號常駐（吉兒要求防混版）；P1-3 附修2：改 P1-3＋加深色底——原白字在廣場淺色背景上看不見
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-3', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-3.1', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildTouchControls(ui);
   }
@@ -1916,7 +1921,7 @@ class FieldScene extends Phaser.Scene {
     ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 超出射程打不到，靠近一點 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-3', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-3.1', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildFieldTouch(ui);
     this.refreshFieldHUD();
@@ -2533,33 +2538,30 @@ if (__yyMissing.length) {
   }
 }
 
-// P1-3 修E：standalone（加入主畫面）冷啟動「直接橫向」時觸控全滅、轉一次向就好（聖元實玩）。
-// 根因：冷啟動當下版面未定版——#game 高度靠 CSS 100dvh，standalone 啟動瞬間 dvh 會卡在直向高度
-// （或 visual viewport 尚未定版），Phaser boot 就照錯誤 parent 尺寸算 canvas 與命中映射（canvasBounds/
-// displayScale 只在 refresh() 時重算）；之後版面就算自洽地停在錯誤高度，Phaser 的 step 輪詢只比
-// 「parent 尺寸/canvas x,y 有無變化」也判定沒變、不會自癒；直到使用者轉向，resize/orientationchange
-// 逼出一 次重排才恢復。舊版只在事件＋boot 後 300/1200ms 各 refresh 一次，趕不上/涵蓋不了定版時機。
-// 修法：主動重排 pass（冪等）——一律以實際量測（visualViewport，退回 innerWidth/innerHeight）為準，
-// 把 #game 寬高釘成實測 px（蓋掉卡住的 dvh），再 scale.refresh()＋updateBounds() 重建觸控命中映射；
-// boot 後於 load／rAF／短延遲（300/800/1500/2500ms）／pageshow／回到可見時各補跑一次，不依賴事件。
+// P1-3.1 熱修（2027-01-02，聖元 iPhone 主畫面 App 實機複測退回 P1-3）：撤掉 P1-3 的 px 釘定。
+// 實機症狀：①冷啟動橫向連標題層「新註冊」鈕與姓名 input 都沒反應；②先直向再轉橫向也不再
+// 自癒（P1-2 時轉一次就好——P1-3 是退化）；③13:40 追加：橫向時射鈕恆觸發不了、不分冷啟動
+// （直向正常）。根因判定：P1-3 的 __yyRelayout 在 boot 早期把尚未定版的量測（visualViewport/
+// inner）寫成 #game 的 inline px，蓋掉 CSS（fixed inset:0／100dvh）的彈性；iOS standalone
+// 橫向時 visualViewport 量測長期滯後/錯誤，釘死後 Phaser 照錯誤 parent 尺寸算 canvas 與命中
+// 映射，射鈕命中區恆落在實際觸點之外——①②③由此同時成立。headless 模擬的 viewport 自始
+// 正確且「卡住的 dvh」是注入的自洽錯誤，與實機早期幾何不一致，故模擬 12/12 全過、實機全滅。
+// 熱修（最小改動、回退問題改動）：
+//  (1) __yyRelayout 不再量測、不再寫任何 DOM style——#game 尺寸回到純 CSS 驅動
+//      （與 P1-2／v3.2 相同、本來就正常的尺寸模型）；
+//  (2) 只保留「觸發 refresh」：呼叫與 resize/轉向事件相同的既有重排路徑 game.scale.refresh()
+//      （refresh 內部照當下 parent 尺寸重算 canvas 與命中映射），不更動尺寸模型；
+//  (3) 觸發時機：boot settle（load 後 rAF＋300/800ms）與 orientationchange 後 300/600ms
+//      兩段（等 iOS 轉向版面落定再 refresh）；resize／visualViewport.resize 照舊直接觸發。
+//  ※ 本修法仍需聖元實機確認：模擬無法重現 iOS standalone 冷啟動的早期幾何，不以模擬宣稱修好。
 const __yyRelayout = () => {
-  try {
-    const vv = window.visualViewport;
-    const w = Math.round(vv ? vv.width : window.innerWidth);
-    const h = Math.round(vv ? vv.height : window.innerHeight);
-    const el = document.getElementById('game');
-    if (el && w > 0 && h > 0) { el.style.width = w + 'px'; el.style.height = h + 'px'; }
-    if (game && game.scale) {
-      game.scale.refresh();
-      if (game.scale.updateBounds) game.scale.updateBounds();
-    }
-  } catch (e) {}
+  try { if (game && game.scale) game.scale.refresh(); } catch (e) {}
 };
 window.addEventListener('resize', __yyRelayout);
-window.addEventListener('orientationchange', () => { __yyRelayout(); setTimeout(__yyRelayout, 250); setTimeout(__yyRelayout, 600); });
 if (window.visualViewport) window.visualViewport.addEventListener('resize', __yyRelayout);
-window.addEventListener('pageshow', __yyRelayout);
-window.addEventListener('load', __yyRelayout);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') __yyRelayout(); });
-requestAnimationFrame(() => requestAnimationFrame(__yyRelayout));
-[300, 800, 1500, 2500].forEach(ms => setTimeout(__yyRelayout, ms));
+window.addEventListener('orientationchange', () => { setTimeout(__yyRelayout, 300); setTimeout(__yyRelayout, 600); });
+window.addEventListener('load', () => {
+  requestAnimationFrame(() => requestAnimationFrame(__yyRelayout));
+  setTimeout(__yyRelayout, 300);
+  setTimeout(__yyRelayout, 800);
+});
