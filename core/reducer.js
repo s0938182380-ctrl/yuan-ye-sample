@@ -99,13 +99,20 @@
     const dmgRoll = roll(next);
     const statBonus = Math.floor(p.stats[skill.damage.attackStat] * skill.damage.attackMultiplier);
     let damage = Math.max(1, skill.damage.base + statBonus + Math.floor(dmgRoll * skill.damage.variance) - def.defense);
+    // P1-4.6 蓄力三階：倍率查 skills 表 chargeTiers、套扣防後傷害；非法/缺值一律階 0（與改前等價）。
+    // 不額外擲骰——同種子下階梯關係確定（tierN 傷害 = round(階0傷害 × 倍率)，爆擊再乘）。
+    const tiers = skill.chargeTiers || [{ multiplier: 1 }];
+    let chargeTier = (command.chargeTier === 1 || command.chargeTier === 2) ? command.chargeTier : 0;
+    if (chargeTier >= tiers.length) chargeTier = tiers.length - 1;
+    const chargeMult = tiers[chargeTier].multiplier || 1;
+    if (chargeMult !== 1) damage = Math.max(1, Math.round(damage * chargeMult));
     const crit = roll(next) * 10000 < skill.critRate_bp;
     if (crit) damage = Math.round(damage * skill.critMultiplier);
     t.hp = Math.max(0, t.hp - damage);
 
     const events = [{
       type: 'ATTACK_HIT', commandId: command.commandId,
-      targetId: t.instanceId, skillId: skill.id, damage, crit, targetHpAfter: t.hp
+      targetId: t.instanceId, skillId: skill.id, damage, crit, chargeTier, targetHpAfter: t.hp
     }];
 
     if (t.hp === 0 && t.alive) {
