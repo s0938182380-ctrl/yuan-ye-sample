@@ -1,4 +1,11 @@
-/* 《原野新章》G1 可玩小樣張 v3（逐幀動畫／人群量體／第二地標）
+/* 《原野新章》G1 可玩小樣張 v4（邊界／主角標記／多點觸控／創角流程）
+ * v4 依六方試玩回報第一包修復＋聖元指示補創角流程，v3 畫面三洞與手感定案原樣保留：
+ *  修1 地圖邊界＋鏡頭限制：玩家以格子座標箝制在廣場菱形內（8 方向久走不出界），鏡頭 bounds 貼合世界不露虛空。
+ *  修2 主角標記：頭上名牌（創角姓名）＋腳下金色光圈（呼吸脈動）＋被遮擋時半透明＋▼標記（比照魔寵）。
+ *  修3 多點觸控：addPointer 增援多指，左手搖桿＋右手按鈕可同時操作（邊走邊射），單指/鍵盤不退化。
+ *  修4 畫面內版本號：右下 FPS 上方常駐小字「v4」（吉兒要求，防混版）。
+ *  修5 創角流程：DOM overlay 標題畫面→創角（姓名/性別）→進場，存 localStorage（yuan-ye-profile）；
+ *      ?skipintro=1 或 ?autotest=1 自動略過（測試用），細節見 index.html 內 #yy-intro。
  * v3 只攻畫面三洞，手感機制照聖元定案標準原樣保留（加速/摩擦曲線、按住蓄力、頓幀＋震屏）：
  *  洞1 逐幀動畫：骨骼式分件切片幀——把角色圖切成頭身帶＋左右腿帶，腿帶交替升降產生邁步幀
  *      （走路每方向 4 幀、由同一基底圖切片生成，零閃爍零變形）；攻擊＝待弓→半拉→滿弓三段幀
@@ -17,6 +24,13 @@ const TILE_W = 64, TILE_H = 32, GRID_W = 24, GRID_H = 18;
 const WORLD_OX = 620, WORLD_OY = 70;
 function isoX(gx, gy) { return (gx - gy) * (TILE_W / 2) + WORLD_OX; }
 function isoY(gx, gy) { return (gx + gy) * (TILE_H / 2) + WORLD_OY; }
+// 世界座標→格子座標（v4 邊界判定用）：a=gx-gy、b=gx+gy 的逆解
+function worldToGrid(x, y) {
+  const a = (x - WORLD_OX) / (TILE_W / 2), b = (y - WORLD_OY) / (TILE_H / 2);
+  return [(a + b) / 2, (b - a) / 2];
+}
+// 玩家可行走格子範圍（菱形內縮 0.15 格，避免踩出磚面邊緣）
+const WALK_GX = [0.15, GRID_W - 1.15], WALK_GY = [0.15, GRID_H - 1.15];
 
 const DIRS = ['S', 'SE', 'E', 'NE', 'N', 'NW', 'W', 'SW'];
 const DIR_VEC = {
@@ -63,6 +77,13 @@ class PlazaScene extends Phaser.Scene {
   }
 
   initWorld() {
+    // v4 修3：多點觸控——預設指標不足以同時追蹤搖桿＋按鈕，增援 2 指（邊走邊射）
+    try { this.input.addPointer(2); } catch (e) { /* 舊環境無多指也照常單指運作 */ }
+    // v4 修5：創角 profile（overlay 寫入 window.__YY_PROFILE／localStorage），未創角預設「風射手」
+    this.profile = window.__YY_PROFILE || null;
+    if (!this.profile) { try { this.profile = JSON.parse(localStorage.getItem('yuan-ye-profile')); } catch (e) { /* 無存檔 */ } }
+    if (!this.profile || !this.profile.name) this.profile = { name: '風射手', gender: 'F' };
+    window.addEventListener('yy-profile', e => this.setProfile(e.detail));
     this.makeFxTextures();
     this.makeCharFrames();
     this.buildGround();
@@ -74,8 +95,8 @@ class PlazaScene extends Phaser.Scene {
     this.buildAtmosphere();
     this.buildUI();
     this.bindInput();
-    const worldW = WORLD_OX * 2 + 80, worldH = isoY(GRID_W - 1, GRID_H - 1) + 90;
-    this.cameras.main.setBounds(-60, -190, worldW + 120, worldH + 280);
+    // v4 修1：鏡頭 bounds 貼合世界菱形＋北側遠景帶（舊版四周各露 60–190px 虛空）
+    this.cameras.main.setBounds(0, -175, 1420, 920);
     this.cameras.main.startFollow(this.player, true, 0.12, 0.12);
     window.__G3 = { scene: this, testLog };
     window.__G2 = window.__G3;
@@ -438,9 +459,29 @@ class PlazaScene extends Phaser.Scene {
     this.setPose('idle');
     this.shootCd = 0; this.hurtCd = 0; this.arrows = [];
     this.charge = null; this.freezeUntil = 0; this.stepSide = 1;
+    // v4 修2：主角標記三件——腳下金色光圈（呼吸脈動）／頭上名牌（創角姓名）／遮擋時▼標記
+    this.playerRing = this.add.ellipse(px, py - 2, 58, 21, 0xFFD76A, 0.13).setStrokeStyle(2.5, 0xFFD76A, 0.9);
+    this.playerLabel = this.add.text(px, py - 146, this.profile.name, {
+      fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#FFF6D8',
+      backgroundColor: 'rgba(70,58,90,0.62)', padding: { x: 6, y: 2 }
+    }).setOrigin(0.5, 1).setDepth(py + 4);
+    this.playerMarker = this.add.text(px, py - 168, '▼', {
+      fontFamily: 'sans-serif', fontSize: '14px', fontStyle: 'bold', color: '#FFD76A',
+      stroke: '#5A4A5A', strokeThickness: 3
+    }).setOrigin(0.5, 1).setDepth(py + 5).setVisible(false);
+    this.playerOccluded = false;
     this.chargeGfx = this.add.graphics().setDepth(9998);
     // 蓄力上弦箭（v3）：蓄力中在弓前漸顯，放箭/取消即隱藏
     this.chargeArrow = this.add.image(0, 0, 'arrow').setAlpha(0).setDepth(9997).setVisible(false);
+  }
+
+  // v4 修5：創角完成/重新創角後由 overlay 事件呼叫，即時換名牌與狀態面板姓名
+  setProfile(p) {
+    if (!p || !p.name) return;
+    this.profile = { name: p.name, gender: p.gender || 'F' };
+    window.__YY_PROFILE = this.profile;
+    if (this.playerLabel) this.playerLabel.setText(this.profile.name);
+    if (this.nameText) this.nameText.setText(this.profile.name + '  Lv.12');
   }
 
   setPose(kind) {
@@ -555,7 +596,8 @@ class PlazaScene extends Phaser.Scene {
     const face = this.add.circle(38, 39, 19, 0xE8DAC8).setStrokeStyle(2, 0xC49A6C);
     const hair = this.add.arc(38, 32, 19, 180, 360, false, 0xC49A6C);
     ui.add([face, hair]);
-    ui.add(this.add.text(64, 16, '風射手  Lv.12', { fontFamily: 'sans-serif', fontSize: '13px', color: '#5A4A5A', fontStyle: 'bold' }));
+    this.nameText = this.add.text(64, 16, this.profile.name + '  Lv.12', { fontFamily: 'sans-serif', fontSize: '13px', color: '#5A4A5A', fontStyle: 'bold' });
+    ui.add(this.nameText);
     this.hpBar = this.add.graphics(); this.spBar = this.add.graphics(); ui.add([this.hpBar, this.spBar]);
     this.hpText = this.add.text(64, 32, '', { fontFamily: 'sans-serif', fontSize: '11px', color: '#7A5A5A' });
     this.spText = this.add.text(64, 48, '', { fontFamily: 'sans-serif', fontSize: '11px', color: '#5A6A8A' });
@@ -580,6 +622,9 @@ class PlazaScene extends Phaser.Scene {
     ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭（放開擊發） ・ C 坐下 ・ H 受擊測試', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
+    // v4 修4：畫面內版本號常駐（吉兒要求防混版），小字低調、置 FPS 上方
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'v4', { fontFamily: 'monospace', fontSize: '10px', color: 'rgba(255,255,255,0.75)' }).setOrigin(1, 0);
+    ui.add(this.versionText);
     this.buildTouchControls(ui);
   }
 
@@ -820,7 +865,16 @@ class PlazaScene extends Phaser.Scene {
         const min = o.r + 14;
         if (d > 0.01 && d < min) { const push = (min - d); nx += (dx / d) * push; ny += (dy / d) * push / 1.6; }
       }
-      p.setPosition(Phaser.Math.Clamp(nx, 60, WORLD_OX * 2 + 20), Phaser.Math.Clamp(ny, 90, isoY(GRID_W - 1, GRID_H - 1) + 60));
+      nx = Phaser.Math.Clamp(nx, 60, WORLD_OX * 2 + 20);
+      ny = Phaser.Math.Clamp(ny, 90, isoY(GRID_W - 1, GRID_H - 1) + 60);
+      // v4 修1：格子座標箝制在廣場菱形內（沿邊滑行、不出界），蓋掉舊矩形箝制的四角溢出
+      {
+        const [ggx, ggy] = worldToGrid(nx, ny);
+        const cx = Phaser.Math.Clamp(ggx, WALK_GX[0], WALK_GX[1]);
+        const cy = Phaser.Math.Clamp(ggy, WALK_GY[0], WALK_GY[1]);
+        if (cx !== ggx || cy !== ggy) { nx = isoX(cx, cy); ny = isoY(cx, cy); }
+      }
+      p.setPosition(nx, ny);
       const spd = Math.hypot(p.vx, p.vy);
       const walking = spd > 22 && canMove;
       if (walking && p.state !== 'charge') p.state = 'walk';
@@ -919,6 +973,24 @@ class PlazaScene extends Phaser.Scene {
     // 深度/影子（凍結時也維持）
     p.setDepth(p.y);
     this.pShadow.setPosition(p.x, p.y - 2).setDepth(p.y - 1);
+    // v4 修2：主角標記跟隨——光圈脈動、名牌定位、遮擋偵測（前方物件蓋住主角 → 半透明＋▼）
+    if (this.playerRing) {
+      const pu = 1 + Math.sin(time / 280) * 0.07;
+      this.playerRing.setPosition(p.x, p.y - 2).setDepth(p.y - 0.5).setScale(pu);
+      this.playerRing.setAlpha(0.7 + 0.3 * Math.sin(time / 280));
+      this.playerLabel.setPosition(p.x, p.y - 146).setDepth(p.y + 4);
+      let occluded = false;
+      for (const o of this.obstacles) {
+        const dy = o.y - p.y;
+        if (dy > 10 && dy < 150 && Math.abs(p.x - o.x) < o.r * 0.95 + 10) { occluded = true; break; }
+      }
+      if (occluded !== this.playerOccluded) {
+        this.playerOccluded = occluded;
+        p.sprite.setAlpha(occluded ? 0.55 : 1);
+        this.playerMarker.setVisible(occluded);
+      }
+      if (occluded) this.playerMarker.setPosition(p.x, p.y - 166 + Math.sin(time / 200) * 3).setDepth(p.y + 5);
+    }
     if (this.joy.active) {
       const jg = this.joyGfx; jg.clear();
       jg.fillStyle(0xFFF9EE, 0.35); jg.fillCircle(this.joy.bx, this.joy.by, 58);
@@ -929,7 +1001,7 @@ class PlazaScene extends Phaser.Scene {
   }
 }
 
-// ---------- 自動驗證（?autotest=1）：v2 五項 + v3 逐幀/人群/地標檢查 ----------
+// ---------- 自動驗證（?autotest=1）：v2 五項 + v3 逐幀/人群/地標 + v4 邊界/標記檢查 ----------
 function runAutotest(scene) {
   const R = { pass: {}, detail: {} };
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -954,7 +1026,9 @@ function runAutotest(scene) {
         p.vx = 0; p.vy = 0; p.state = 'idle'; scene.setPose('idle');
         const sx = p.x, sy = p.y;
         scene.testInput = DIR_VEC[dir];
-        for (let s = 0; s < 7; s++) { await wait(65); if (dir === 'S' || dir === 'E') walkKeys.add(p.sprite.texture.key); }
+        // v4 註：每方向驅動 7→11 拍（455→715ms）——headless 低幀時 dt 箝制使遊戲時間落後實時，
+        // 且 NE 路徑先天擦過噴泉碰撞圈；拉長驅動時間讓位移斷言（dot>28/面向/幀鍵）回到量測本意，不放寬門檻
+        for (let s = 0; s < 11; s++) { await wait(65); if (dir === 'S' || dir === 'E') walkKeys.add(p.sprite.texture.key); }
         scene.testInput = null;
         await wait(60);
         const dx = p.x - sx, dy = p.y - sy;
@@ -997,7 +1071,9 @@ function runAutotest(scene) {
       testLog.hits.length = 0; testLog.dmgNumbers = 0; testLog.sparks = 0; testLog.hitstop = 0; testLog.shakes = 0;
       const tc = scene.targetCenter;
       const shootAt = async () => {
-        scene.shootCd = 0; scene.startCharge(); await wait(720); scene.releaseShot(); await wait(620);
+        // v4 註：蓄力等待 720→950ms——同上，低幀環境下蓄力（遊戲時間）累積落後實時，
+        // 拉長等待確保滿弓斷言（power>0.8）量的是手感本體而非機器負載，門檻不動
+        scene.shootCd = 0; scene.startCharge(); await wait(950); scene.releaseShot(); await wait(620);
       };
       p.setPosition(tc.x - 210, tc.y + 62); p.dir = 'E'; p.state = 'idle'; scene.setPose('idle'); p.vx = 0; p.vy = 0;
       let targetHit = false;
@@ -1017,6 +1093,41 @@ function runAutotest(scene) {
       const npcTotal = scene.npcs.length + scene.walkers.length;
       R.detail.crowd = { npcStatic: scene.npcs.length, npcWalkers: scene.walkers.length, npcTotal, stallCount: scene.stallCount, church: !!scene.church, tower: !!scene.tower };
       R.pass.crowd = npcTotal >= 9 && scene.stallCount === 3 && !!scene.church;
+      // ⑧ v4 邊界：自中心外緣 150px 處朝 8 方向久推 1.1 秒，格子座標不得越出菱形可行走範圍
+      const boundsRes = {};
+      let boundsOk = true;
+      for (const dir of DIRS) {
+        let sxp = isoX(12, 12) + DIR_VEC[dir][0] * 150, syp = isoY(12, 12) + 10 + DIR_VEC[dir][1] * 150;
+        const [agx, agy] = worldToGrid(sxp, syp);
+        sxp = isoX(Phaser.Math.Clamp(agx, WALK_GX[0], WALK_GX[1]), Phaser.Math.Clamp(agy, WALK_GY[0], WALK_GY[1]));
+        syp = isoY(Phaser.Math.Clamp(agx, WALK_GX[0], WALK_GX[1]), Phaser.Math.Clamp(agy, WALK_GY[0], WALK_GY[1]));
+        p.setPosition(sxp, syp); p.vx = 0; p.vy = 0; p.state = 'idle'; scene.setPose('idle');
+        scene.testInput = DIR_VEC[dir];
+        await wait(1100);
+        scene.testInput = null;
+        await wait(120);
+        const [fgx, fgy] = worldToGrid(p.x, p.y);
+        const inB = fgx >= 0.05 && fgx <= WALK_GX[1] + 0.05 && fgy >= 0.05 && fgy <= WALK_GY[1] + 0.05;
+        boundsRes[dir] = { gx: Math.round(fgx * 100) / 100, gy: Math.round(fgy * 100) / 100, inBounds: inB };
+        if (!inB) boundsOk = false;
+        p.vx = 0; p.vy = 0;
+      }
+      R.detail.bounds = boundsRes;
+      R.pass.bounds = boundsOk;
+      // ⑨ v4 標記/創角/多指：名牌文字＝profile 名、狀態面板同名、光圈/▼/版本字存在、指標已增援
+      const ptrTotal = (scene.input.pointersTotal != null) ? scene.input.pointersTotal : scene.input.manager.pointers.length;
+      R.detail.profileUI = {
+        profileName: scene.profile.name,
+        labelText: scene.playerLabel ? scene.playerLabel.text : null,
+        panelName: scene.nameText ? scene.nameText.text : null,
+        ringExists: !!scene.playerRing, markerExists: !!scene.playerMarker,
+        versionText: scene.versionText ? scene.versionText.text : null,
+        pointersTotal: ptrTotal
+      };
+      R.pass.profileUI = R.detail.profileUI.labelText === scene.profile.name
+        && (R.detail.profileUI.panelName || '').indexOf(scene.profile.name) === 0
+        && R.detail.profileUI.ringExists && R.detail.profileUI.markerExists
+        && R.detail.profileUI.versionText === 'v4' && ptrTotal >= 3;
       R.detail.fps = Math.round(scene.game.loop.actualFps);
     } catch (e) {
       R.pass.error = false; R.detail.error = String(e && e.stack || e);

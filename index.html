@@ -3,16 +3,58 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>原野新章 — G1 可玩小樣張 v3.2（手機畫面修正）</title>
+<title>原野新章 — G1 可玩小樣張 v4（邊界／主角標記／多點觸控／創角）</title>
 <style>
   html, body { margin:0; padding:0; background:#2e2a3a; height:100%; height:100dvh; overflow:hidden; }
   #game { position:fixed; inset:0; width:100%; height:100%; height:100dvh; }
   canvas { display:block; margin:0 auto; }
+
+  /* v4 創角流程 overlay（標題→創角→進場） */
+  #yy-intro { position:fixed; inset:0; z-index:200; display:flex; align-items:center; justify-content:center;
+    background:linear-gradient(180deg, rgba(174,216,240,.96), rgba(232,246,227,.97) 70%, rgba(246,238,214,.97));
+    font-family:sans-serif; }
+  .yy-card { width:min(92vw, 430px); text-align:center; padding:28px 22px 22px; box-sizing:border-box; }
+  .yy-logo { font-size:52px; font-weight:bold; letter-spacing:.14em; color:#5A4A5A; text-shadow:0 2px 0 #FFF9EE, 0 5px 14px rgba(90,74,90,.25); }
+  .yy-sub { margin-top:8px; font-size:14px; color:#7A6A7A; letter-spacing:.3em; }
+  .yy-logo2 { font-size:26px; font-weight:bold; color:#5A4A5A; letter-spacing:.2em; margin-bottom:16px; }
+  .yy-btn { display:block; width:100%; min-height:58px; margin-top:26px; border-radius:29px; border:2px solid #B08968;
+    background:#FFE9A8; color:#5A4A5A; font-size:21px; font-weight:bold; letter-spacing:.2em; cursor:pointer;
+    box-shadow:0 4px 0 #B08968; }
+  .yy-btn:active { transform:translateY(3px); box-shadow:0 1px 0 #B08968; }
+  .yy-link { display:inline-block; margin-top:16px; background:none; border:none; color:#8A7A6A; font-size:14px;
+    text-decoration:underline; cursor:pointer; }
+  .yy-name { width:100%; box-sizing:border-box; min-height:54px; border-radius:12px; border:2px solid #B08968;
+    background:#FFF9EE; color:#5A4A5A; font-size:19px; text-align:center; padding:6px 10px; outline:none; }
+  .yy-gender { display:flex; gap:12px; margin-top:14px; }
+  .yy-gbtn { flex:1; min-height:50px; border-radius:12px; border:2px solid #C9BBA6; background:rgba(255,249,238,.7);
+    color:#8A7A6A; font-size:18px; font-weight:bold; cursor:pointer; }
+  .yy-gbtn.sel { border-color:#B08968; background:#FFE9A8; color:#5A4A5A; }
+  .yy-err { min-height:20px; margin-top:10px; font-size:14px; color:#C4503C; }
   #autotest-results { position:absolute; left:0; top:0; background:#fff; color:#000; font:12px monospace; white-space:pre-wrap; max-width:90%; z-index:99; }
 </style>
 </head>
 <body>
 <div id="game"></div>
+<div id="yy-intro">
+  <div class="yy-card" id="yy-title-card">
+    <div class="yy-logo">原野新章</div>
+    <div class="yy-sub">G1 小樣張 v4</div>
+    <button class="yy-btn" id="yy-start">開始冒險</button>
+    <br><button class="yy-link" id="yy-recustom" style="display:none">重新創角</button>
+  </div>
+  <div class="yy-card" id="yy-create-card" style="display:none">
+    <div class="yy-logo2">創建角色</div>
+    <input class="yy-name" id="yy-name" maxlength="12" placeholder="輸入角色姓名" autocomplete="off">
+    <div class="yy-gender">
+      <button class="yy-gbtn" id="yy-g-m" type="button">男</button>
+      <button class="yy-gbtn sel" id="yy-g-f" type="button">女</button>
+    </div>
+    <div class="yy-err" id="yy-err"></div>
+    <button class="yy-btn" id="yy-create">開始冒險</button>
+    <br><button class="yy-link" id="yy-back">回標題</button>
+  </div>
+</div>
+
 <script src="phaser.min.js"></script>
 <script src="assets_data.js"></script>
 <script src="game.js"></script>
@@ -30,6 +72,60 @@
     else if(el.webkitRequestFullscreen){ el.webkitRequestFullscreen(); }
     else { showTip('iPhone 的 Safari 不支援網頁全螢幕：請點分享鈕 →「加入主畫面」，再從主畫面開啟就是全螢幕'); }
   });
+})();
+</script>
+
+<script>
+/* v4 創角流程：標題→（無存檔）創角→進場；存 localStorage yuan-ye-profile。
+   ?skipintro=1 或 ?autotest=1 直接略過（測試用），遊戲端以預設名「風射手」進場。 */
+(function(){
+  var qs = new URLSearchParams(location.search);
+  var intro = document.getElementById('yy-intro');
+  if (qs.has('skipintro') || qs.has('autotest')) { intro.style.display = 'none'; return; }
+  var KEY = 'yuan-ye-profile';
+  var profile = null;
+  try { profile = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+  if (!profile || !profile.name) profile = null;
+  if (profile) window.__YY_PROFILE = profile;
+  var gender = profile ? (profile.gender || 'F') : 'F';
+  var titleCard = document.getElementById('yy-title-card');
+  var createCard = document.getElementById('yy-create-card');
+  var recustom = document.getElementById('yy-recustom');
+  var nameInput = document.getElementById('yy-name');
+  var err = document.getElementById('yy-err');
+  var gM = document.getElementById('yy-g-m'), gF = document.getElementById('yy-g-f');
+  function setGender(g) { gender = g; gM.classList.toggle('sel', g === 'M'); gF.classList.toggle('sel', g === 'F'); }
+  setGender(gender);
+  if (profile) recustom.style.display = '';
+  function showCreate() {
+    titleCard.style.display = 'none'; createCard.style.display = '';
+    err.textContent = ''; setTimeout(function(){ nameInput.focus(); }, 60);
+  }
+  function enterGame(p) {
+    window.__YY_PROFILE = p;
+    try { window.dispatchEvent(new CustomEvent('yy-profile', { detail: p })); } catch (e) {}
+    intro.style.display = 'none';
+  }
+  document.getElementById('yy-start').addEventListener('click', function(){
+    if (profile) enterGame(profile); else showCreate();
+  });
+  recustom.addEventListener('click', function(){
+    try { localStorage.removeItem(KEY); } catch (e) {}
+    profile = null; nameInput.value = ''; showCreate();
+  });
+  document.getElementById('yy-back').addEventListener('click', function(){
+    createCard.style.display = 'none'; titleCard.style.display = '';
+  });
+  gM.addEventListener('click', function(){ setGender('M'); });
+  gF.addEventListener('click', function(){ setGender('F'); });
+  document.getElementById('yy-create').addEventListener('click', function(){
+    var name = nameInput.value.trim();
+    if (!name) { err.textContent = '請先輸入角色姓名'; nameInput.focus(); return; }
+    profile = { name: name, gender: gender };
+    try { localStorage.setItem(KEY, JSON.stringify(profile)); } catch (e) {}
+    enterGame(profile);
+  });
+  nameInput.addEventListener('keydown', function(e){ if (e.key === 'Enter') document.getElementById('yy-create').click(); });
 })();
 </script>
 </body>
