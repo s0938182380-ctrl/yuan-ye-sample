@@ -6,6 +6,13 @@
       id: 'wind_shot', jobId: 'wind_archer', name: '疾風射擊',
       range: 5, minRange: 0, cooldownTicks: 2, // P1-2：minRange 1→0（比照 RO 弓手無最小射程）——原值使玩家最自然的貼身站位（<1 格）箭矢視覺命中卻全被 TOO_CLOSE 拒絕、感知為「無法攻擊」；reducer 的 TOO_CLOSE 機制保留給未來技能用
       cost: { arrows: 1, mp: 2 },
+      // P1-4.6 蓄力三階：chargeTier 由客戶端依按住秒數帶入（0=點放/1=蓄力/2=滿蓄），
+      // 倍率套在「扣防後」傷害上（防禦不吃蓄力紅利，階梯差距完整可見）；三階 SP/箭耗相同。
+      chargeTiers: [
+        { minSeconds: 0, multiplier: 1.0 },
+        { minSeconds: 0.25, multiplier: 1.6 },
+        { minSeconds: 0.8, multiplier: 2.5 }
+      ],
       critRate_bp: 1500, critMultiplier: 1.5,
       damage: { base: 12, attackStat: 'agility', attackMultiplier: 0.2, variance: 6 }
     }
