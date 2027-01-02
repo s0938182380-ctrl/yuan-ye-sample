@@ -5,8 +5,9 @@
     windbell: {
       id: 'windbell', name: '第一步，聽風鈴',
       scene: 'plaza', giverNpc: '萊恩',
-      // P1-4：風鈴柱隨擴圖移到新廣場東緣（30.5, 18），與 game.js buildQuestProps 同一出處
-      trigger: { gx: 30.5, gy: 18, radius: 1.4 },
+      // P1-6：風鈴柱隨擴圖移到新廣場東緣大道旁（126, 176）；與 maps.js landmarks.windbell 同值
+      // （座標單一出處在 maps 表，本表為 reducer QUEST_TRIGGER 的讀取來源，兩處必須同步）
+      trigger: { gx: 126, gy: 176, radius: 1.4 },
       reward: { baseExp: 10, jobExp: 10, items: [{ itemId: 'potion_red', qty: 3 }] },
       objectiveText: '走到廣場邊的風鈴柱旁（跟著地上的光圈走）',
       progressText: '前往風鈴柱 0/1'

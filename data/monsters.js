@@ -7,6 +7,10 @@
 // （ai 'passive' 不主動索敵、被擊才反擊）、chaseSpeed＝追擊速度（格/秒）、
 // leashRange＝脫戰半徑（玩家離出生點超過此距離 → 放棄追擊回游走）。
 // P1-4：風鈴原野擴大為 56×42 並練功分層——近城區（西半）絨團兔、深處（東半）刺殼蟲。
+// P1-6：野外再擴為 320×320、分層改南北向（南 青嵐草坡／中 迴聲丘／北 刺殼窪地）；
+// 出生改「獵場叢集」制（clusters：叢集中心＋半徑＋數量，比照 RO 獵場叢集分佈、非均勻鋪滿），
+// state.js 建檔時以種子 RNG 在叢集半徑內展開為實例（同種子可重現），
+// 實例 homeGx/homeGy 即展開座標、重生邏輯沿用。
 // 刺殼蟲為 B7 定案怪，P1-4 首次入表：數值比照兔子比例定——Lv.3、HP 2 倍（120）、
 // defense 3（硬殼，弓手每箭實傷約 11–17、約 8–10 箭）、經驗約 1.75 倍（32/21）、重生 7 秒。
 // 刺殼蟲專屬圖已於 P1-4.7 入庫（assets/spikebug.webp，AI 生成＋去背，與兔同管線），
@@ -21,10 +25,14 @@
       // 被動型（比照 RO 波利系）：不索敵，被擊後反擊；每擊 4–7（atk 4 + roll 0–3）
       atk: { base: 4, variance: 4 }, atkRange: 1.1, atkCooldownMs: 1100,
       aggroRange: 0, chaseSpeed: 3.0, leashRange: 8,
-      // 風鈴原野近城區出生點（格子座標）；同屏常駐 8 隻
-      spawns: [
-        { gx: 10, gy: 14 }, { gx: 14, gy: 10 }, { gx: 18, gy: 16 }, { gx: 22, gy: 12 },
-        { gx: 12, gy: 20 }, { gx: 20, gy: 22 }, { gx: 16, gy: 26 }, { gx: 24, gy: 18 }
+      // 獵場叢集（P1-6）：青嵐草坡 7 叢＋迴聲丘 3 叢，共 66 隻
+      clusters: [
+        { gx: 120, gy: 280, radius: 7, count: 7 }, { gx: 200, gy: 275, radius: 7, count: 7 },
+        { gx: 160, gy: 250, radius: 6, count: 6 }, { gx: 90, gy: 240, radius: 7, count: 7 },
+        { gx: 230, gy: 240, radius: 7, count: 7 }, { gx: 60, gy: 290, radius: 6, count: 6 },
+        { gx: 260, gy: 295, radius: 6, count: 6 },
+        { gx: 130, gy: 190, radius: 7, count: 7 }, { gx: 200, gy: 180, radius: 7, count: 7 },
+        { gx: 100, gy: 150, radius: 6, count: 6 }
       ]
     },
     spike_beetle: {
@@ -35,10 +43,12 @@
       // 主動型：進 3.5 格索敵追擊，貼身每 1.2 秒一擊 8–13（atk 8 + roll 0–5）
       atk: { base: 8, variance: 6 }, atkRange: 1.1, atkCooldownMs: 1200,
       aggroRange: 3.5, chaseSpeed: 3.4, leashRange: 8,
-      // 風鈴原野深處出生點（東半）；常駐 7 隻
-      spawns: [
-        { gx: 38, gy: 12 }, { gx: 44, gy: 20 }, { gx: 40, gy: 30 }, { gx: 48, gy: 26 },
-        { gx: 35, gy: 34 }, { gx: 50, gy: 14 }, { gx: 45, gy: 36 }
+      // 獵場叢集（P1-6）：刺殼窪地 8 叢，共 49 隻
+      clusters: [
+        { gx: 100, gy: 80, radius: 8, count: 7 }, { gx: 180, gy: 70, radius: 8, count: 7 },
+        { gx: 250, gy: 85, radius: 7, count: 6 }, { gx: 60, gy: 50, radius: 7, count: 6 },
+        { gx: 160, gy: 40, radius: 8, count: 7 }, { gx: 230, gy: 30, radius: 7, count: 6 },
+        { gx: 120, gy: 20, radius: 6, count: 5 }, { gx: 280, gy: 55, radius: 6, count: 5 }
       ]
     }
   };
