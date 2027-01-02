@@ -44,6 +44,8 @@
         hp: job.startingHp, maxHp: job.startingHp,
         sp: job.startingMp, maxSp: job.startingMp,
         arrows: job.startingArrows,
+        maxArrows: job.startingArrows, // P1-4.1（P1-4.8 併入）：箭矢上限（回城補箭補到此值；舊存檔缺此欄由 reducer 查 jobs 表兜底）
+        sitting: false, restAnchorAt: null, // P1-4.1（P1-4.8 併入）：坐下回復狀態（SET_SITTING／REST_TICK 指令維護）
         baseLevel: 1, jobLevel: 1, baseExp: 0, jobExp: 0,
         gold: 0,
         inventory: {},

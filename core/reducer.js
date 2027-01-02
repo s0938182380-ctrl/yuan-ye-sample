@@ -10,7 +10,8 @@
       drops: require('../data/drops.js'),
       exp: require('../data/exp.js'),
       quests: require('../data/quests.js'),
-      maps: require('../data/maps.js')
+      maps: require('../data/maps.js'),
+      jobs: require('../data/jobs.js')
     };
     nextRandom = require('./rng.js').nextRandom;
   } else {
@@ -31,6 +32,14 @@
     const r = nextRandom(state.rngState);
     state.rngState = r.nextState;
     return r.value;
+  }
+
+  // P1-4.1（P1-4.8 併入）：箭矢上限——優先 state.maxArrows（新存檔）；舊存檔缺欄時查 jobs 表 startingArrows 兜底
+  function arrowCap(state) {
+    const p = state.player;
+    if (Number.isFinite(p.maxArrows)) return p.maxArrows;
+    const job = TABLES.jobs && TABLES.jobs[p.jobId];
+    return job && job.startingArrows ? job.startingArrows : 200;
   }
 
   // ---- MOVE：更新玩家格子座標（場景內、範圍內才准） ----
@@ -55,9 +64,77 @@
     if (!inMap(map, gx, gy)) return reject(state, command, 'OUT_OF_BOUNDS');
     const next = structuredClone(state);
     next.player.pos = { scene: command.scene, gx, gy };
+    // P1-4.1（P1-4.8 併入）：換場景一律站起（坐下狀態不跨場景延續，錨點清除）
+    next.player.sitting = false;
+    next.player.restAnchorAt = null;
+    const events = [{ type: 'MAP_CHANGED', commandId: command.commandId, scene: command.scene, gx, gy }];
+    // P1-4.1 補給定案（橋接房）：回新章城（plaza）免費補箭至上限——P1 暫定機制，
+    // 明示文字由客戶端照 ARROWS_REFILLED 事件顯示（「P1 暫定：回城免費補箭」）。
+    if (command.scene === 'plaza') {
+      const cap = arrowCap(next);
+      const from = next.player.arrows;
+      if (from < cap) {
+        next.player.arrows = cap;
+        events.push({ type: 'ARROWS_REFILLED', commandId: command.commandId, from, to: cap });
+      }
+    }
     next.tick = Math.max(next.tick, command.tick || 0);
     next.processedCommandIds.push(command.commandId);
-    return { state: next, events: [{ type: 'MAP_CHANGED', commandId: command.commandId, scene: command.scene, gx, gy }] };
+    return { state: next, events };
+  }
+
+  // ---- SET_SITTING（P1-4.1，P1-4.8 併入）：坐下/站起（視圖層姿勢的邏輯面；坐下當下以指令 now 定回復錨點） ----
+  function handleSetSitting(state, command) {
+    const next = structuredClone(state);
+    const p = next.player;
+    if (command.sitting) {
+      p.sitting = true;
+      p.restAnchorAt = command.now || 0; // 每次坐下重新定錨（防舊錨點跨場景/重登入被一次結清）
+    } else {
+      p.sitting = false;
+      p.restAnchorAt = null;
+    }
+    next.tick = Math.max(next.tick, command.tick || 0);
+    next.processedCommandIds.push(command.commandId);
+    return { state: next, events: [{ type: 'SITTING_CHANGED', commandId: command.commandId, sitting: p.sitting }] };
+  }
+
+  // ---- REST_TICK（P1-4.1，P1-4.8 併入）：坐下 SP 回復結算（客戶端坐下期間週期呼叫；now 由指令帶入保持確定性） ----
+  // 間隔/比例查 jobs 表（restTickMs/restSpPct）；每跳量 = max(RO 公式量, ⌈MaxSP × restSpPct⌉)，
+  // RO 公式量 = 1 + ⌊INT/6⌋ + ⌊MaxSP/100⌋（原版自然 SP 回復公式，坐下速率加倍的量面）。
+  // 單次結算上限 20 跳（分頁切背景回來不一次跳滿，剩餘由後續呼叫逐步結清、錨點只前進已結算量）。
+  // 定位（P1-4.8 前提）：SP 只供未來技能消耗，坐下回復＝技能回復手段；普攻不扣 SP（P1-4.7 裁決）。
+  function handleRestTick(state, command) {
+    if (!state.player.sitting) return reject(state, command, 'NOT_SITTING');
+    const job = (TABLES.jobs && TABLES.jobs[state.player.jobId]) || {};
+    const tickMs = job.restTickMs || 3000;
+    const pct = job.restSpPct !== undefined ? job.restSpPct : 0.05;
+    const now = command.now || 0;
+    const anchor = state.player.restAnchorAt;
+    const next = structuredClone(state);
+    const p = next.player;
+    if (anchor === null || anchor === undefined) { // 坐下卻無錨點（舊存檔）：只定錨、本次不回復
+      p.restAnchorAt = now;
+      next.processedCommandIds.push(command.commandId);
+      return { state: next, events: [] };
+    }
+    const ticks = Math.min(20, Math.floor((now - anchor) / tickMs));
+    if (ticks <= 0) {
+      next.processedCommandIds.push(command.commandId);
+      return { state: next, events: [] };
+    }
+    const roAmount = 1 + Math.floor((p.stats.intelligence || 0) / 6) + Math.floor(p.maxSp / 100);
+    const perTick = Math.max(roAmount, Math.ceil(p.maxSp * pct));
+    const before = p.sp;
+    p.sp = Math.min(p.maxSp, p.sp + ticks * perTick);
+    p.restAnchorAt = anchor + ticks * tickMs;
+    next.tick = Math.max(next.tick, command.tick || 0);
+    next.processedCommandIds.push(command.commandId);
+    const gained = p.sp - before;
+    return {
+      state: next,
+      events: gained > 0 ? [{ type: 'SP_REGEN', commandId: command.commandId, ticks, perTick, amount: gained, sp: p.sp }] : []
+    };
   }
 
   // ---- ATTACK：射程/冷卻/資源判定 → 傷害（含爆擊擲骰）→ 擊殺產生 pendingReward ----
@@ -279,6 +356,11 @@
     const next = structuredClone(state);
     next.player.pos = { scene: 'plaza', gx: spawn.gx, gy: spawn.gy };
     next.player.hp = next.player.maxHp;
+    // P1-4.8 併入註記：復活一律站起——sitting 是 P1-4.1 新欄位（P1-4.7 時不存在），
+    // 若坐下中被怪打死而不在此清除，復活後 store 仍 sitting=true、REST_TICK 會在
+    // 站立狀態下繼續結算 SP，與視圖姿勢脫節。清除語意同 ENTER_MAP 換場景站起。
+    next.player.sitting = false;
+    next.player.restAnchorAt = null;
     next.tick = Math.max(next.tick, command.tick || 0);
     next.processedCommandIds.push(command.commandId);
     return {
@@ -317,6 +399,8 @@
     switch (command.type) {
       case 'MOVE': return handleMove(state, command);
       case 'ENTER_MAP': return handleEnterMap(state, command);
+      case 'SET_SITTING': return handleSetSitting(state, command);
+      case 'REST_TICK': return handleRestTick(state, command);
       case 'ATTACK': return handleAttack(state, command);
       case 'CLAIM_REWARD': return handleClaimReward(state, command);
       case 'QUEST_ACCEPT': return handleQuestAccept(state, command);
