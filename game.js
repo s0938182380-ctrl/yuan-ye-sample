@@ -857,7 +857,7 @@ class PlazaScene extends Phaser.Scene {
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
     // v4 修4：畫面內版本號常駐（吉兒要求防混版）；P1-3 附修2：改 P1-3＋加深色底——原白字在廣場淺色背景上看不見
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.2', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.3', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildTouchControls(ui);
   }
@@ -2017,7 +2017,7 @@ class FieldScene extends Phaser.Scene {
     ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 超出射程打不到，靠近一點 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.2', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.3', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildFieldTouch(ui);
     this._fieldHudPending = true; // B2：首次 refreshFieldHUD 延後到第一個 update frame（同廣場 'cut' 競態）
@@ -2406,7 +2406,7 @@ function runAutotest(scene) {
       R.pass.profileUI = R.detail.profileUI.labelText === scene.profile.name
         && (R.detail.profileUI.panelName || '').indexOf(scene.profile.name) === 0
         && R.detail.profileUI.ringExists && R.detail.profileUI.markerExists
-        && R.detail.profileUI.versionText === 'P1-4.2' && ptrTotal >= 3;
+        && R.detail.profileUI.versionText === 'P1-4.3' && ptrTotal >= 3;
       // ⑩ P1 創角姓名驗證（v1.1 文案）：長度/空白/符號三類
       {
         const V = window.__YY_VALIDATE_NAME;
@@ -2700,36 +2700,49 @@ window.addEventListener('load', () => {
   setTimeout(__yyRelayout, 800);
 });
 
-// P1-4.2 熱修（2027-01-02，聖元 iPhone 主畫面 App 實機錄影：直向點開後轉橫向，畫布不
-// 跟隨旋轉後的新視口——仍以啟動時方向的盒子縮放，世界與按鈕的視覺位置與觸控落點脫節，
-// 偶爾對上時攻擊可成立；平板與 Safari 分頁正常）：判定 iPhone standalone 不可靠觸發
-// orientationchange/resize（或觸發當下尺寸未定版），P1-3.1 的事件驅動 refresh 在此模式
-// 等不到事件。本段改「持續追蹤」取代事件依賴（改動局部化：僅本段＋版號，併入 P1-4.1
-// 時整段搬移即可）：
-//  (1) 每 250ms 輪詢 visualViewport（無則退回 innerWidth/Height）與 #game 實際盒子
-//      （getBoundingClientRect）：任一變化、或 canvas 實際盒子偏離「以父盒子 FIT
-//      應得的尺寸」時，呼叫同步刷新（見下）；事件觸發全保留、僅作加速，不再依賴。
-//  (2) 同步刷新不能只呼叫 scale.refresh()：refresh 只用 ScaleManager 快取的
-//      parentSize 計算——快取未同步時 refresh 會把舊尺寸再套一次、且會讓 Phaser
-//      自身的父盒追蹤誤判「已處理」。Phaser 自己的 resize 處理器是先 getParentBounds()
-//      重讀父盒子再 refresh，本段照同一路徑：getParentBounds() → refresh()。
-//      （實證：headless 靜默轉向後 parentSize 已更新、canvas 仍舊尺寸，手動
-//      refresh() 才修正；詳 P1-REPORT-4.2.md。）
-//  (3) 絕不寫任何 DOM style／inline px（P1-3 教訓），容器維持純 CSS 驅動。
-//  (4) 文件隱藏時暫停輪詢（visibilitychange），恢復可見立即比對一次再續輪詢。
-//  (5) 診斷面 window.__YY_VIEWPORT_WATCH：{vv, inner, rect, polls, refreshes,
-//      mismatchSamples}——vv 與 #game 盒子連續不一致的樣本數，供實機診斷讀取；
-//      若實機屬「vv 與父盒子本人長期凍結」型，本段只能記錄、不能修（不發明補償公式）。
+// P1-4.2 視口追蹤段（250ms 輪詢＋getParentBounds→refresh）已由下方 P1-4.3
+// vv 錨定段整段取代（4.2 的輪詢與 refresh 路徑保留在新段內）；4.2 原段文字
+// 見 hotfix-p142/game.js 2703–2774 行與 P1-REPORT-4.2.md。
+// P1-4.3 熱修（2027-01-02，聖元 iPhone 主畫面 App 診斷錄影數值定案）：橫向時 vv 與
+// inner 皆 734×334、orientationchange 有觸發、P1-4.2 的 refresh 有執行，但 canvas
+// rect 為 (52,59) 629×393——#game 依 layout/dvh 高 393 排版，canvas 高 393 超過 vv
+// 可見高 334 且整體下偏 59px，遊戲底部 59px 落在可見區外，射/坐鈕下半被切、點按
+// 多落 none 或負座標。結論：病灶在 CSS 版面層的尺寸來源（layout viewport ≠ visual
+// viewport），不是事件、不是 Phaser 快取；P1-4.2 的 refresh-only 在此分支無米下鍋
+// （其報告已預告此分流）。本段改「visualViewport 錨定版面」：
+//  (1) #game 與全螢幕 DOM 層（#yy-intro／#yy-error）改以 vv 為唯一尺寸來源：
+//      position:absolute，left/top = vv.offsetLeft/offsetTop、width/height =
+//      vv.width/vv.height（layout 座標）。元素在 layout 座標 (offsetLeft, offsetTop)
+//      處、大小等於 vv，其 getBoundingClientRect 恰為 (0,0,vv.w,vv.h)——完整覆蓋
+//      可見區、不下偏。#fsbtn／#fstip 非全螢幕層，同段以 vv 盒子換算位置一併錨定
+//      （fsbtn 的 safe-area 偏移在首次錨定前自 computed style 讀回快取，不覆蓋掉）。
+//  (2) 這不是 P1-3 式開機釘死：數值由 250ms 輪詢持續追蹤現行 vv（含轉向、鍵盤
+//      彈出、網址列收合），vv 一變下一輪就跟著改；套用後走 P1-4.2 已驗證路徑
+//      getParentBounds() → refresh()。
+//  (3) body 防捲：index.html CSS 已加 body{position:fixed; inset:0}（防橡皮筋捲動
+//      讓 layout 原點漂移），同時 body 成為上述 absolute 層的 containing block，
+//      其原點即 layout viewport 原點，錨定座標成立。DOM 錨定不依賴 Phaser boot，
+//      標題層在遊戲 boot 前就已落在可見區內。
+//  (4) vv 不可用（舊瀏覽器）時完全退回 P1-4.2 行為：不寫任何 style、僅以
+//      innerWidth/Height 變化觸發 refresh——桌機／Safari 分頁／平板路徑不變。
+//  (5) 診斷面 window.__YY_VIEWPORT_WATCH 欄位與 P1-4.2 相容（vv, inner, rect,
+//      polls, refreshes, mismatchSamples），新增 anchor（最近套用的 vv 盒子）
+//      與 anchored（是否已錨定）；mismatch 定義改為「#game rect 偏離 vv 可見矩形
+//      (0,0,vv.w,vv.h)」——錨定生效後應恆為 0 增長。
 const __yyViewportWatch = (() => {
-  const readVv = () => {
+  const readVvFull = () => {
     const vv = window.visualViewport;
-    return vv ? [Math.round(vv.width), Math.round(vv.height)] : [window.innerWidth, window.innerHeight];
+    if (!vv) return null;
+    return {
+      w: Math.round(vv.width), h: Math.round(vv.height),
+      x: Math.round(vv.offsetLeft || 0), y: Math.round(vv.offsetTop || 0)
+    };
   };
-  const readRect = () => {
+  const readRectFull = () => {
     const el = document.getElementById('game');
-    if (!el) return [0, 0];
+    if (!el) return { left: 0, top: 0, width: 0, height: 0 };
     const r = el.getBoundingClientRect();
-    return [Math.round(r.width), Math.round(r.height)];
+    return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
   };
   const syncRefresh = () => {
     try {
@@ -2743,29 +2756,85 @@ const __yyViewportWatch = (() => {
     try {
       const sm = (typeof game !== "undefined" && game && game.scale) ? game.scale : null;
       const c = document.querySelector('canvas');
-      if (!sm || !c || !rect[0] || !rect[1]) return false;
+      if (!sm || !c || !rect.width || !rect.height) return false;
       const r = c.getBoundingClientRect();
-      const s = Math.min(rect[0] / sm.width, rect[1] / sm.height);
+      const s = Math.min(rect.width / sm.width, rect.height / sm.height);
       return Math.abs(r.width - sm.width * s) > 4 || Math.abs(r.height - sm.height * s) > 4;
     } catch (e) { return false; }
   };
+  // ---- P1-4.3 vv 錨定 ----
+  const FULL_LAYERS = ['game', 'yy-intro', 'yy-error'];
+  let fsOff = null; // fsbtn 的 CSS 偏移（safe-area 解析後 px），首次錨定前讀回快取
+  const setBox = (el, v) => {
+    el.style.position = 'absolute';
+    el.style.left = v.x + 'px'; el.style.top = v.y + 'px';
+    el.style.width = v.w + 'px'; el.style.height = v.h + 'px';
+    el.style.right = 'auto'; el.style.bottom = 'auto'; el.style.margin = '0';
+  };
+  const applyAnchor = (v) => {
+    for (const id of FULL_LAYERS) { const el = document.getElementById(id); if (el) setBox(el, v); }
+    const fs = document.getElementById('fsbtn');
+    if (fs) {
+      if (!fsOff) {
+        const cs = getComputedStyle(fs);
+        fsOff = { top: parseFloat(cs.top) || 10, right: parseFloat(cs.right) || 10 };
+      }
+      fs.style.position = 'absolute';
+      fs.style.left = (v.x + v.w - fsOff.right - (fs.offsetWidth || 48)) + 'px';
+      fs.style.top = (v.y + fsOff.top) + 'px';
+      fs.style.right = 'auto'; fs.style.bottom = 'auto';
+    }
+    const tip = document.getElementById('fstip');
+    if (tip) {
+      tip.style.position = 'absolute';
+      tip.style.left = (v.x + Math.round(v.w / 2)) + 'px';
+      tip.style.top = (v.y + v.h - Math.round(v.h * 0.12) - (tip.offsetHeight || 0)) + 'px';
+      tip.style.bottom = 'auto'; tip.style.right = 'auto';
+    }
+  };
+  // 輔助簽名：fsbtn 出現（script 順序晚於 game.js）或 fstip 高度變化（隱藏→顯示）
+  // 時，即使 vv 未變也要重錨一次，確保這兩層跟上。
+  const auxSig = () => {
+    const fs = document.getElementById('fsbtn');
+    const tip = document.getElementById('fstip');
+    return (fs ? 'f' : '-') + ':' + (tip ? tip.offsetHeight : -1);
+  };
   const state = {
-    vv: readVv(), inner: [window.innerWidth, window.innerHeight], rect: readRect(),
-    polls: 0, refreshes: 0, mismatchSamples: 0
+    vv: [0, 0], inner: [window.innerWidth, window.innerHeight],
+    rect: [0, 0], rectFull: { left: 0, top: 0, width: 0, height: 0 },
+    polls: 0, refreshes: 0, mismatchSamples: 0, anchor: null, anchored: false
   };
   window.__YY_VIEWPORT_WATCH = state;
-  let timer = null;
+  let lastAnchor = null, lastAux = null, lastInner = null;
   const check = () => {
     state.polls++;
-    const vv = readVv();
-    const rect = readRect();
+    const rect = readRectFull();
     state.inner = [window.innerWidth, window.innerHeight];
-    if (Math.abs(rect[0] - vv[0]) > 2 || Math.abs(rect[1] - vv[1]) > 2) state.mismatchSamples++;
-    const vvChanged = vv[0] !== state.vv[0] || vv[1] !== state.vv[1];
-    const rectChanged = Math.abs(rect[0] - state.rect[0]) > 2 || Math.abs(rect[1] - state.rect[1]) > 2;
-    state.vv = vv; state.rect = rect;
-    if (vvChanged || rectChanged || canvasOffFit(rect)) { state.refreshes++; syncRefresh(); }
+    state.rect = [rect.width, rect.height]; state.rectFull = rect;
+    const v = readVvFull();
+    if (v) {
+      state.vv = [v.w, v.h];
+      const off = Math.abs(rect.left) > 2 || Math.abs(rect.top) > 2 ||
+        Math.abs(rect.width - v.w) > 2 || Math.abs(rect.height - v.h) > 2;
+      if (off) state.mismatchSamples++;
+      const vvChanged = !lastAnchor || v.w !== lastAnchor.w || v.h !== lastAnchor.h ||
+        v.x !== lastAnchor.x || v.y !== lastAnchor.y;
+      const aux = auxSig();
+      if (vvChanged || aux !== lastAux) {
+        applyAnchor(v);
+        lastAnchor = v; lastAux = aux;
+        state.anchor = v; state.anchored = true;
+        state.refreshes++; syncRefresh();
+      } else if (canvasOffFit(rect)) { state.refreshes++; syncRefresh(); }
+    } else {
+      // vv 不可用：P1-4.2 退回路徑（不寫 style，inner 變化才 refresh）
+      const inner = state.inner;
+      if (lastInner && (inner[0] !== lastInner[0] || inner[1] !== lastInner[1])) { state.refreshes++; syncRefresh(); }
+      else if (canvasOffFit(rect)) { state.refreshes++; syncRefresh(); }
+      lastInner = inner;
+    }
   };
+  let timer = null;
   const start = () => { if (!timer) { check(); timer = setInterval(check, 250); } };
   const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
   document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); else start(); });
