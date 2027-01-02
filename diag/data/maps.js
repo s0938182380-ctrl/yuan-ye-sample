@@ -1,0 +1,40 @@
+// 地圖表：場景可行走格子範圍（reducer MOVE/ENTER_MAP 驗證用，與客戶端箝制同值）。
+// P1-4 擴圖（聖元 2027-01-02 10:22 定案）：新章城 24×18 → 48×36（約 4 倍面積、五分區），
+// 風鈴原野 28×20 → 56×42（比主城更大、練功分層：近城絨團兔／深處刺殼蟲）。
+//
+// 【區域名稱集中管理・命名定版（2027-01-02 聖元核定，拾壹修正版全數通過）】
+// 定版名：新章城＝聽鈴廣場／風痕靶場／鑄鐘匠巷／晚風客棧／南門哨站；
+// 風鈴原野＝青嵐草坡／迴聲丘／刺殼窪地。程式與圖面文字一律讀本表、不寫死。
+// 對照關係（照實）：本包五分區切分（廣場／市集／教堂／靶場／住宅巷）與定版名單非一一對應——
+// ・廣場→聽鈴廣場、靶場→風痕靶場：直接對應，已套用。
+// ・鑄鐘匠巷：套用於市集區（五區中唯一具工匠／交易機能；派工明言匠巷於五分區有對應區）。
+// ・晚風客棧：本包無獨立客棧分區，未套用（不定版對應、不改地圖切分）。
+// ・南門哨站：南門為傳送點、非獨立分區，未套用。
+// ・教堂、住宅巷：無定版對應名，保留功能暫名。
+// 野外三層：近城獵場→青嵐草坡（兔棲草原）、深處獵場→刺殼窪地（刺殼蟲棲地、界碑自洽）；
+// ・迴聲丘：本包無獨立丘陵分區（中間地帶併入近城／深處），未套用；入口保留功能名。
+(function (root) {
+  const MAPS = {
+    plaza: {
+      id: 'plaza', name: '新章城・聽鈴廣場', gx: [0.15, 47.85], gy: [0.15, 35.85], spawn: { gx: 24, gy: 23 },
+      zones: {
+        plaza: { id: 'plaza', name: '聽鈴廣場' },
+        market: { id: 'market', name: '鑄鐘匠巷' },
+        church: { id: 'church', name: '教堂' },
+        range: { id: 'range', name: '風痕靶場' },
+        residential: { id: 'residential', name: '住宅巷' }
+      }
+    },
+    windbell_field: {
+      id: 'windbell_field', name: '風鈴原野', gx: [0.15, 55.85], gy: [0.15, 41.85], spawn: { gx: 3.5, gy: 21 },
+      zones: {
+        entrance: { id: 'entrance', name: '入口' },
+        near: { id: 'near', name: '青嵐草坡' },
+        deep: { id: 'deep', name: '刺殼窪地' }
+      }
+    }
+  };
+  root.YY_TABLES = root.YY_TABLES || {};
+  root.YY_TABLES.maps = MAPS;
+  if (typeof module !== 'undefined' && module.exports) module.exports = MAPS;
+})(typeof window !== 'undefined' ? window : globalThis);
