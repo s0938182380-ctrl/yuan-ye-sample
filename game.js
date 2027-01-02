@@ -1,4 +1,11 @@
-/* 《原野新章》P1-4.5（網頁 App 正式宣告，2027-01-02）：遊戲邏輯同 P1-4.4，
+/* 《原野新章》P1-4.6（蓄力三階差異化，2027-01-02）：聖元實機回報蓄力與點放
+ *  「無差別」——診斷證實野外 ATTACK 指令原本不帶蓄力、reducer 傷害公式無 charge
+ *  變數（蓄多久傷害都一樣），廣場本地結算則是連續 power 0.45–1.0（未蓄力被打
+ *  45 折、隨機帶又寬，感受被淹沒）。本版改三階：階0 點放 ×1.0／階1 0.25–0.8s
+ *  ×1.6／階2 滿蓄 ≥0.8s ×2.5（倍率在 data/skills.js chargeTiers、套扣防後傷害），
+ *  演出同步分階（蓄力環綠→黃→金脈動、滿蓄提示音＋火花、箭粗細/光暈/金拖尾、
+ *  傷害字階級、頓幀震屏階梯）。蓄力移速照現行 35%。細節見 P1-REPORT-4.6.md。
+ * 《原野新章》P1-4.5（網頁 App 正式宣告，2027-01-02）：遊戲邏輯同 P1-4.4，
  *  本版只補站台宣告——index.html 新增 manifest.webmanifest（fullscreen／
  *  landscape）＋Apple capable meta＋viewport-fit=cover，讓 iOS「加入主畫面」
  *  以全螢幕橫向窗開啟；下方 P1-4.4 統一規格段保留作適應層。見 P1-REPORT-4.5.md。
@@ -91,7 +98,19 @@ const POSE_MAP = {
 const POSE_H = { char_front: 106, char_side: 106, char_back: 106, char_shoot_front: 106, char_shoot_side: 106, char_sit: 92 };
 
 const AUTOTEST = new URLSearchParams(location.search).has('autotest');
-const testLog = { dmgNumbers: 0, sparks: 0, hits: [], hitstop: 0, shakes: 0, sfx: 0, charges: [] };
+const testLog = { dmgNumbers: 0, sparks: 0, hits: [], hitstop: 0, shakes: 0, sfx: 0, charges: [], tiers: [] };
+
+// ================= P1-4.6：蓄力三階（門檻秒數與 skills 表 chargeTiers 對齊；倍率以表為準） =================
+// 階0 點放 <0.25s ×1.0／階1 0.25–0.8s ×1.6／階2 滿蓄 ≥0.8s ×2.5。傷害由 reducer 查表結算，
+// 客戶端只負責分階、帶 chargeTier 進 ATTACK 指令、照階演出（箭外觀/蓄力環/傷害字/頓幀震屏）。
+const CHARGE_TIER_T = [0.25, 0.8];
+const chargeTierOf = t => t >= CHARGE_TIER_T[1] ? 2 : t >= CHARGE_TIER_T[0] ? 1 : 0;
+const chargeMultOf = tier => {
+  const tiers = (window.YY_TABLES && window.YY_TABLES.skills && window.YY_TABLES.skills.wind_shot || {}).chargeTiers;
+  return (tiers && tiers[tier] && tiers[tier].multiplier) || [1, 1.6, 2.5][tier] || 1;
+};
+const CHARGE_FREEZE = [55, 75, 110];       // 命中頓幀 ms（階梯放大；爆擊取 max(95, 階值)）
+const CHARGE_SHAKE = [0.0025, 0.0038, 0.006]; // 命中震屏強度（爆擊取 max(0.0045, 階值)）
 
 // ================= P1：遊戲狀態 store（reducer 單一路徑）＋存檔 =================
 const SAVE_KEY = 'yuan-ye-save-v1';
@@ -868,7 +887,7 @@ class PlazaScene extends Phaser.Scene {
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
     // v4 修4：畫面內版本號常駐（吉兒要求防混版）；P1-3 附修2：改 P1-3＋加深色底——原白字在廣場淺色背景上看不見
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.5', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.6', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildTouchControls(ui);
   }
@@ -1188,7 +1207,7 @@ class PlazaScene extends Phaser.Scene {
   startCharge() {
     const p = this.player;
     if (this.time.now < this.shootCd || p.state === 'sit' || p.state === 'hurt' || this.charge) return;
-    this.charge = { t: 0, max: 0.65 };
+    this.charge = { t: 0, max: 0.65, tier: 0, maxCue: false };
     p.state = 'charge';
     this.applyChargeFrame(0);
   }
@@ -1196,24 +1215,46 @@ class PlazaScene extends Phaser.Scene {
   releaseShot() {
     const p = this.player;
     if (!this.charge) return;
-    const power = 0.45 + 0.55 * Math.min(1, this.charge.t / this.charge.max);
-    testLog.charges.push(Math.round(power * 100) / 100);
+    // P1-4.6：放開瞬間依按住秒數分階（倍率進本地結算與 testLog；野外由 reducer 查表）
+    const tier = chargeTierOf(this.charge.t);
+    const mult = chargeMultOf(tier);
+    testLog.charges.push(mult);
+    testLog.tiers.push(tier);
     this.charge = null; this.chargeGfx.clear(); this.hideChargeArrow();
     this.shootCd = this.time.now + 380;
     if (p.sp >= 3) p.sp -= 3;
     p.state = 'shoot';
     this.setPose('shoot');
-    this.spawnArrow(power);
-    this.sfxShoot(power);
+    this.spawnArrow(tier);
+    this.sfxShoot([0.45, 0.75, 1][tier]);
     this.time.delayedCall(200, () => { if (p.state === 'shoot') { p.state = 'idle'; this.setPose('idle'); } });
   }
 
-  spawnArrow(power) {
+  // P1-4.6 滿蓄提示：跨入階2 的瞬間放提示音＋金色火花（每發只觸發一次）
+  sfxMaxCharge() {
+    this.tone(1180, 1760, 0.12, 'sine', 0.07);
+    this.tone(1760, 1760, 0.1, 'sine', 0.05, 0.08);
+    const p = this.player;
+    this.spawnSparks(p.x, p.y - 62, 8, 0xFFC95E);
+  }
+
+  spawnArrow(tier) {
     const p = this.player, v = DIR_VEC[p.dir];
-    const speed = 640 + 400 * power;
+    // P1-4.6 箭外觀三階：階1 略粗＋淡光暈、階2 明顯粗＋金拖尾（拖尾參數在箭迴圈讀 a.trail*）
+    const CONF = [
+      { speed: 880, scale: 1.05, tint: null, glow: 0, trailMs: 18, trailTint: 0xFFE9A8, trailAlpha: 0.5, trailScale: 0.65 },
+      { speed: 980, scale: 1.2, tint: 0xFFF3C4, glow: 0.3, trailMs: 14, trailTint: 0xFFE9A8, trailAlpha: 0.65, trailScale: 0.8 },
+      { speed: 1080, scale: 1.38, tint: 0xFFDF8A, glow: 0.55, trailMs: 10, trailTint: 0xFFC95E, trailAlpha: 0.85, trailScale: 1.0 }
+    ][tier];
     const a = this.add.image(p.x + v[0] * 30, p.y - 62 + v[1] * 10, 'arrow');
-    a.setRotation(Math.atan2(v[1], v[0])).setDepth(p.y + 60).setScale(0.9 + 0.3 * power);
-    a.vx = v[0] * speed; a.vy = v[1] * speed; a.speed = speed; a.dist = 0; a.dead = false; a.power = power; a.trailT = 0;
+    a.setRotation(Math.atan2(v[1], v[0])).setDepth(p.y + 60).setScale(CONF.scale);
+    if (CONF.tint) a.setTint(CONF.tint);
+    a.vx = v[0] * CONF.speed; a.vy = v[1] * CONF.speed; a.speed = CONF.speed; a.dist = 0; a.dead = false;
+    a.tier = tier; a.power = chargeMultOf(tier);
+    a.trailT = 0; a.trailMs = CONF.trailMs; a.trailTint = CONF.trailTint; a.trailAlpha = CONF.trailAlpha; a.trailScale = CONF.trailScale;
+    if (CONF.glow) {
+      a.glowImg = this.add.image(a.x, a.y, 'spark').setTint(0xFFC95E).setAlpha(CONF.glow).setScale(2.4).setDepth(p.y + 59);
+    }
     this.arrows.push(a);
   }
 
@@ -1235,23 +1276,30 @@ class PlazaScene extends Phaser.Scene {
     this.tweens.add({ targets: d, y: y - 9, scale: 1.7, alpha: 0, duration: 330, onComplete: () => d.destroy() });
   }
 
-  dmgNumber(x, y, dmg, crit) {
+  dmgNumber(x, y, dmg, crit, tier = 0) {
     testLog.dmgNumbers++;
+    // P1-4.6：傷害字三階——階2 金色大字、階1 白字加大、階0 普通白字（爆擊維持紅字優先）
+    const st = crit ? { fs: '27px', color: '#E2705F' }
+      : tier === 2 ? { fs: '26px', color: '#FFD76A' }
+      : tier === 1 ? { fs: '22px', color: '#FFFFFF' }
+      : { fs: '19px', color: '#FFF6D8' };
     const txt = this.add.text(x, y, (crit ? '爆擊 ' : '') + dmg, {
       fontFamily: 'sans-serif', fontStyle: 'bold',
-      fontSize: crit ? '27px' : '19px', color: crit ? '#E2705F' : '#FFF6D8',
+      fontSize: st.fs, color: st.color,
       stroke: '#5A4A5A', strokeThickness: 3
     }).setOrigin(0.5).setDepth(y + 90);
     this.tweens.add({ targets: txt, y: y - 46, alpha: 0, duration: 1000, onComplete: () => txt.destroy() });
   }
 
-  hitTarget(kind, x, y, power) {
+  hitTarget(kind, x, y, tier = 0) {
     const crit = !AUTOTEST && Math.random() < 0.15;
-    const dmg = Math.round((11 + Math.random() * 9) * power * (crit ? 1.5 : 1));
+    // P1-4.6：廣場本地結算改吃階梯倍率（改前 power 0.45–1.0 連續值，未蓄力被打 45 折）
+    const mult = chargeMultOf(tier);
+    const dmg = Math.round((11 + Math.random() * 9) * mult * (crit ? 1.5 : 1));
     this.spawnSparks(x, y, crit ? 10 : 7);
-    this.dmgNumber(x, y - 14, dmg, crit);
+    this.dmgNumber(x, y - 14, dmg, crit, tier);
     this.sfxHit(crit);
-    testLog.hits.push({ kind, dmg, crit, power: Math.round(power * 100) / 100, t: this.time.now });
+    testLog.hits.push({ kind, dmg, crit, power: mult, tier, t: this.time.now });
     if (kind === 'target' || kind === 'stall') {
       const c = kind === 'target' ? this.targetCenter : this.stallTarget;
       const d = Math.hypot(x - c.x, y - c.y);
@@ -1264,8 +1312,9 @@ class PlazaScene extends Phaser.Scene {
       this.freeze(bull || crit ? 105 : 65);
       this.shake(bull || crit ? 130 : 80, bull || crit ? 0.006 : 0.0032);
     } else {
-      this.freeze(crit ? 95 : 55);
-      this.shake(70, crit ? 0.0045 : 0.0025);
+      // P1-4.6：頓幀/震屏隨階放大（爆擊與階值取大）
+      this.freeze(crit ? Math.max(95, CHARGE_FREEZE[tier]) : CHARGE_FREEZE[tier]);
+      this.shake(70, Math.max(crit ? 0.0045 : 0, CHARGE_SHAKE[tier]));
     }
     if (kind === 'bunny') {
       const b = this.bunny;
@@ -1363,15 +1412,25 @@ class PlazaScene extends Phaser.Scene {
       const targetLean = Phaser.Math.Clamp(p.vx / 2600, -0.05, 0.05);
       p.lean += (targetLean - p.lean) * Math.min(1, dt * 10);
       p.rotation = p.lean;
-      // ---- 蓄力（v3：逐幀拉弓＋上弦箭漸顯）
+      // ---- 蓄力（v3：逐幀拉弓＋上弦箭漸顯；P1-4.6：三階蓄力環/蓄力條）
       if (this.charge) {
         this.charge.t += dt;
         const r = Math.min(1, this.charge.t / this.charge.max);
         this.applyChargeFrame(r);
+        const tier = chargeTierOf(this.charge.t);
+        this.charge.tier = tier;
+        if (tier === 2 && !this.charge.maxCue) { this.charge.maxCue = true; this.sfxMaxCharge(); }
         const cg = this.chargeGfx; cg.clear(); cg.setDepth(p.y + 95);
+        // 蓄力條：填滿 = 階2 門檻（0.8s）；顏色隨階（綠→黃→金）
+        const f = Math.min(1, this.charge.t / CHARGE_TIER_T[1]);
         cg.fillStyle(0x4A3F55, 0.55); cg.fillRoundedRect(p.x - 23, p.y - 138, 46, 7, 3);
-        cg.fillStyle(r >= 1 ? 0xFFC95E : 0x9AD67E, 1); cg.fillRoundedRect(p.x - 22, p.y - 137, 44 * r, 5, 2);
-        if (r >= 1 && (time & 7) === 0) {
+        cg.fillStyle(tier === 2 ? 0xFFC95E : tier === 1 ? 0xFFD94D : 0x9AD67E, 1);
+        cg.fillRoundedRect(p.x - 22, p.y - 137, 44 * f, 5, 2);
+        // 腳下蓄力環：隨蓄力擴大、階1 轉黃、階2 轉金並脈動
+        const ringR = 20 + 7 * f + (tier === 2 ? Math.sin(time / 90) * 2.5 : 0);
+        cg.lineStyle(tier === 2 ? 3 : 2, tier === 2 ? 0xFFC95E : tier === 1 ? 0xFFD94D : 0xBFE3A8, tier === 0 ? 0.5 : 0.95);
+        cg.strokeEllipse(p.x, p.y + 4, ringR * 2, ringR * 0.9);
+        if (tier === 2 && (time & 7) === 0) {
           const v = DIR_VEC[p.dir];
           const sp2 = this.add.image(p.x + v[0] * 40, p.y - 66 + v[1] * 10, 'spark').setScale(0.3).setDepth(p.y + 70);
           this.tweens.add({ targets: sp2, alpha: 0, scale: 0.05, duration: 220, onComplete: () => sp2.destroy() });
@@ -1410,28 +1469,30 @@ class PlazaScene extends Phaser.Scene {
         if (a.dead) continue;
         a.x += a.vx * dt; a.y += a.vy * dt; a.dist += a.speed * dt;
         a.setDepth(a.y + 60);
+        if (a.glowImg) a.glowImg.setPosition(a.x, a.y).setDepth(a.y + 59);
         a.trailT += delta;
-        if (a.trailT > 18) {
+        if (a.trailT > (a.trailMs || 18)) {
           a.trailT = 0;
-          const tr = this.add.image(a.x, a.y, 'dot').setTint(0xFFE9A8).setAlpha(0.5).setScale(0.65).setDepth(a.y + 59);
+          const tr = this.add.image(a.x, a.y, 'dot').setTint(a.trailTint || 0xFFE9A8).setAlpha(a.trailAlpha || 0.5).setScale(a.trailScale || 0.65).setDepth(a.y + 59);
           this.tweens.add({ targets: tr, alpha: 0, duration: 190, onComplete: () => tr.destroy() });
         }
         if (Math.hypot(a.x - this.targetCenter.x, a.y - this.targetCenter.y) < 27) {
-          this.hitTarget('target', a.x, a.y, a.power); a.dead = true; a.destroy(); continue;
+          this.hitTarget('target', a.x, a.y, a.tier || 0); a.dead = true; a.destroy(); continue;
         }
         if (Math.hypot(a.x - this.stallTarget.x, a.y - this.stallTarget.y) < 21) {
-          this.hitTarget('stall', a.x, a.y, a.power); a.dead = true; a.destroy(); continue;
+          this.hitTarget('stall', a.x, a.y, a.tier || 0); a.dead = true; a.destroy(); continue;
         }
         if (!b.dead && Math.hypot(a.x - b.x, a.y - (b.y - b.bodyY)) < 30) {
           if (!AUTOTEST && Math.random() < 0.1) {
             testLog.hits.push({ kind: 'miss', t: time });
             const t = this.add.text(b.x, b.y - 96, 'MISS', { fontFamily: 'sans-serif', fontSize: '15px', fontStyle: 'bold', color: '#FFFFFF', stroke: '#5A4A5A', strokeThickness: 3 }).setOrigin(0.5).setDepth(b.y + 90);
             this.tweens.add({ targets: t, y: t.y - 30, alpha: 0, duration: 800, onComplete: () => t.destroy() });
-          } else this.hitTarget('bunny', b.x, b.y - b.bodyY, a.power);
+          } else this.hitTarget('bunny', b.x, b.y - b.bodyY, a.tier || 0);
           a.dead = true; a.destroy(); continue;
         }
         if (a.dist > 430) { a.dead = true; this.tweens.add({ targets: a, alpha: 0, y: a.y + 14, duration: 150, onComplete: () => a.destroy() }); }
       }
+      for (const a of this.arrows) if (a.dead && a.glowImg) { a.glowImg.destroy(); a.glowImg = null; }
       this.arrows = this.arrows.filter(a => !a.dead);
       // SP 緩回
       if (p.sp < p.maxSp) { p.sp = Math.min(p.maxSp, p.sp + dt * 4); if ((time & 15) === 0) this.drawBars(); }
@@ -1774,11 +1835,16 @@ class FieldScene extends Phaser.Scene {
     const d = this.add.image(x + (Math.random() - 0.5) * 8, y - 2, 'dot').setTint(0xD8C9A8).setAlpha(0.5).setScale(0.8).setDepth(y - 1);
     this.tweens.add({ targets: d, y: y - 9, scale: 1.7, alpha: 0, duration: 330, onComplete: () => d.destroy() });
   }
-  dmgNumber(x, y, dmg, crit) {
+  dmgNumber(x, y, dmg, crit, tier = 0) {
     testLog.dmgNumbers++;
+    // P1-4.6：傷害字三階（同廣場）——階2 金色大字、階1 白字加大、階0 普通白字
+    const st = crit ? { fs: '27px', color: '#E2705F' }
+      : tier === 2 ? { fs: '26px', color: '#FFD76A' }
+      : tier === 1 ? { fs: '22px', color: '#FFFFFF' }
+      : { fs: '19px', color: '#FFF6D8' };
     const txt = this.add.text(x, y, (crit ? '爆擊 ' : '') + dmg, {
       fontFamily: 'sans-serif', fontStyle: 'bold',
-      fontSize: crit ? '27px' : '19px', color: crit ? '#E2705F' : '#FFF6D8',
+      fontSize: st.fs, color: st.color,
       stroke: '#5A4A5A', strokeThickness: 3
     }).setOrigin(0.5).setDepth(y + 90);
     this.tweens.add({ targets: txt, y: y - 46, alpha: 0, duration: 1000, onComplete: () => txt.destroy() });
@@ -1876,9 +1942,9 @@ class FieldScene extends Phaser.Scene {
   }
 
   // ---------- 攻擊結算：箭命中 → 送 ATTACK 指令 → 照 events 呈現（客戶端不自算傷害） ----------
-  performAttack(view) {
+  performAttack(view, chargeTier = 0) {
     const r = store.dispatch('ATTACK', {
-      skillId: 'wind_shot', targetId: view.instanceId,
+      skillId: 'wind_shot', targetId: view.instanceId, chargeTier,
       monsterPos: { gx: Math.round(view.viewGx * 100) / 100, gy: Math.round(view.viewGy * 100) / 100 }
     });
     if (r.rejected) {
@@ -1891,13 +1957,14 @@ class FieldScene extends Phaser.Scene {
       if (ev.type === 'ATTACK_HIT') {
         testLog.fieldHits = (testLog.fieldHits || 0) + 1;
         const bx = view.container.x, by = view.container.y - view.bodyY;
+        const et = ev.chargeTier || 0; // P1-4.6：演出照 reducer 結算的階別（單一真相來源）
         this.spawnSparks(bx, by, ev.crit ? 10 : 7);
-        this.dmgNumber(bx, by - 14, ev.damage, ev.crit);
+        this.dmgNumber(bx, by - 14, ev.damage, ev.crit, et);
         this.sfxHit(ev.crit);
         view.sprite.setTint(0xFF9A8A);
         this.time.delayedCall(120, () => { if (!view.dead) { if (view.baseTint) view.sprite.setTint(view.baseTint); else view.sprite.clearTint(); } });
-        this.freeze(ev.crit ? 95 : 55);
-        this.shake(70, ev.crit ? 0.0045 : 0.0025);
+        this.freeze(ev.crit ? Math.max(95, CHARGE_FREEZE[et]) : CHARGE_FREEZE[et]);
+        this.shake(70, Math.max(ev.crit ? 0.0045 : 0, CHARGE_SHAKE[et]));
         const pl = store.player();
         this.player.sp = pl.sp; // SP 以 reducer 結算為準
       } else if (ev.type === 'MONSTER_KILLED') {
@@ -1948,29 +2015,48 @@ class FieldScene extends Phaser.Scene {
   startChargeF() {
     const p = this.player;
     if (this.time.now < this.shootCd || p.state === 'sit' || p.state === 'hurt' || this.charge) return;
-    this.charge = { t: 0, max: 0.65 };
+    this.charge = { t: 0, max: 0.65, tier: 0, maxCue: false };
     p.state = 'charge';
     this.applyChargeFrameF(0);
   }
   releaseShotF() {
     const p = this.player;
     if (!this.charge) return;
-    const power = 0.45 + 0.55 * Math.min(1, this.charge.t / this.charge.max);
-    testLog.charges.push(Math.round(power * 100) / 100);
+    // P1-4.6：放開瞬間分階；階別由箭帶著走，命中時進 ATTACK 指令（傷害 reducer 查表結算）
+    const tier = chargeTierOf(this.charge.t);
+    testLog.charges.push(chargeMultOf(tier));
+    testLog.tiers.push(tier);
     this.charge = null; this.chargeGfx.clear(); this.hideChargeArrowF();
     this.shootCd = this.time.now + 380;
     p.state = 'shoot';
     this.setPoseF('shoot');
-    this.spawnArrowF(power);
-    this.sfxShoot(power);
+    this.spawnArrowF(tier);
+    this.sfxShoot([0.45, 0.75, 1][tier]);
     this.time.delayedCall(200, () => { if (p.state === 'shoot') { p.state = 'idle'; this.setPoseF('idle'); } });
   }
-  spawnArrowF(power) {
+  // P1-4.6 滿蓄提示（同廣場）：提示音＋金色火花，每發一次
+  sfxMaxChargeF() {
+    this.tone(1180, 1760, 0.12, 'sine', 0.07);
+    this.tone(1760, 1760, 0.1, 'sine', 0.05, 0.08);
+    const p = this.player;
+    this.spawnSparks(p.x, p.y - 62, 8, 0xFFC95E);
+  }
+  spawnArrowF(tier) {
     const p = this.player, v = DIR_VEC[p.dir];
-    const speed = 640 + 400 * power;
+    const CONF = [
+      { speed: 880, scale: 1.05, tint: null, glow: 0, trailMs: 18, trailTint: 0xFFE9A8, trailAlpha: 0.5, trailScale: 0.65 },
+      { speed: 980, scale: 1.2, tint: 0xFFF3C4, glow: 0.3, trailMs: 14, trailTint: 0xFFE9A8, trailAlpha: 0.65, trailScale: 0.8 },
+      { speed: 1080, scale: 1.38, tint: 0xFFDF8A, glow: 0.55, trailMs: 10, trailTint: 0xFFC95E, trailAlpha: 0.85, trailScale: 1.0 }
+    ][tier];
     const a = this.add.image(p.x + v[0] * 30, p.y - 62 + v[1] * 10, 'arrow');
-    a.setRotation(Math.atan2(v[1], v[0])).setDepth(p.y + 60).setScale(0.9 + 0.3 * power);
-    a.vx = v[0] * speed; a.vy = v[1] * speed; a.speed = speed; a.dist = 0; a.dead = false; a.power = power; a.trailT = 0;
+    a.setRotation(Math.atan2(v[1], v[0])).setDepth(p.y + 60).setScale(CONF.scale);
+    if (CONF.tint) a.setTint(CONF.tint);
+    a.vx = v[0] * CONF.speed; a.vy = v[1] * CONF.speed; a.speed = CONF.speed; a.dist = 0; a.dead = false;
+    a.tier = tier; a.power = chargeMultOf(tier);
+    a.trailT = 0; a.trailMs = CONF.trailMs; a.trailTint = CONF.trailTint; a.trailAlpha = CONF.trailAlpha; a.trailScale = CONF.trailScale;
+    if (CONF.glow) {
+      a.glowImg = this.add.image(a.x, a.y, 'spark').setTint(0xFFC95E).setAlpha(CONF.glow).setScale(2.4).setDepth(p.y + 59);
+    }
     this.arrows.push(a);
   }
   toggleSitF() {
@@ -2028,7 +2114,7 @@ class FieldScene extends Phaser.Scene {
     ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 超出射程打不到，靠近一點 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.5', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.6', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildFieldTouch(ui);
     this._fieldHudPending = true; // B2：首次 refreshFieldHUD 延後到第一個 update frame（同廣場 'cut' 競態）
@@ -2190,9 +2276,23 @@ class FieldScene extends Phaser.Scene {
         this.charge.t += dt;
         const r = Math.min(1, this.charge.t / this.charge.max);
         this.applyChargeFrameF(r);
+        const tier = chargeTierOf(this.charge.t);
+        this.charge.tier = tier;
+        if (tier === 2 && !this.charge.maxCue) { this.charge.maxCue = true; this.sfxMaxChargeF(); }
         const cg = this.chargeGfx; cg.clear(); cg.setDepth(p.y + 95);
+        // P1-4.6：蓄力條（填滿 = 階2 門檻）＋腳下蓄力環（同廣場規格）
+        const f = Math.min(1, this.charge.t / CHARGE_TIER_T[1]);
         cg.fillStyle(0x4A3F55, 0.55); cg.fillRoundedRect(p.x - 23, p.y - 138, 46, 7, 3);
-        cg.fillStyle(r >= 1 ? 0xFFC95E : 0x9AD67E, 1); cg.fillRoundedRect(p.x - 22, p.y - 137, 44 * r, 5, 2);
+        cg.fillStyle(tier === 2 ? 0xFFC95E : tier === 1 ? 0xFFD94D : 0x9AD67E, 1);
+        cg.fillRoundedRect(p.x - 22, p.y - 137, 44 * f, 5, 2);
+        const ringR = 20 + 7 * f + (tier === 2 ? Math.sin(time / 90) * 2.5 : 0);
+        cg.lineStyle(tier === 2 ? 3 : 2, tier === 2 ? 0xFFC95E : tier === 1 ? 0xFFD94D : 0xBFE3A8, tier === 0 ? 0.5 : 0.95);
+        cg.strokeEllipse(p.x, p.y + 4, ringR * 2, ringR * 0.9);
+        if (tier === 2 && (time & 7) === 0) {
+          const v = DIR_VEC[p.dir];
+          const sp2 = this.add.image(p.x + v[0] * 40, p.y - 66 + v[1] * 10, 'spark').setScale(0.3).setDepth(p.y + 70);
+          this.tweens.add({ targets: sp2, alpha: 0, scale: 0.05, duration: 220, onComplete: () => sp2.destroy() });
+        }
       }
       this.updateMonsters(dt);
       // 箭矢（P1-2：命中改線段掃掠判定——貼身時箭一幀步進約 17px，端點判定會跨過怪物中心漏判）
@@ -2201,10 +2301,11 @@ class FieldScene extends Phaser.Scene {
         const px0 = a.x, py0 = a.y;
         a.x += a.vx * dt; a.y += a.vy * dt; a.dist += a.speed * dt;
         a.setDepth(a.y + 60);
+        if (a.glowImg) a.glowImg.setPosition(a.x, a.y).setDepth(a.y + 59);
         a.trailT += delta;
-        if (a.trailT > 18) {
+        if (a.trailT > (a.trailMs || 18)) {
           a.trailT = 0;
-          const tr = this.add.image(a.x, a.y, 'dot').setTint(0xFFE9A8).setAlpha(0.5).setScale(0.65).setDepth(a.y + 59);
+          const tr = this.add.image(a.x, a.y, 'dot').setTint(a.trailTint || 0xFFE9A8).setAlpha(a.trailAlpha || 0.5).setScale(a.trailScale || 0.65).setDepth(a.y + 59);
           this.tweens.add({ targets: tr, alpha: 0, duration: 190, onComplete: () => tr.destroy() });
         }
         let hitDone = false;
@@ -2215,13 +2316,14 @@ class FieldScene extends Phaser.Scene {
           const svx = a.x - px0, svy = a.y - py0;
           const tt = Math.max(0, Math.min(1, ((cx - px0) * svx + (cy - py0) * svy) / ((svx * svx + svy * svy) || 1)));
           if (Math.hypot(cx - (px0 + svx * tt), cy - (py0 + svy * tt)) < 30) {
-            this.performAttack(view);
+            this.performAttack(view, a.tier || 0);
             a.dead = true; a.destroy(); hitDone = true; break;
           }
         }
         if (hitDone) continue;
         if (a.dist > 430) { a.dead = true; this.tweens.add({ targets: a, alpha: 0, y: a.y + 14, duration: 150, onComplete: () => a.destroy() }); }
       }
+      for (const a of this.arrows) if (a.dead && a.glowImg) { a.glowImg.destroy(); a.glowImg = null; }
       this.arrows = this.arrows.filter(a => !a.dead);
       // SP 緩回（僅視覺層顯示；reducer 內 SP 於升級時回滿，消耗/回復寫回為下一包課題）
       if (p.state === 'sit' && p.sp < p.maxSp) { p.sp = Math.min(p.maxSp, p.sp + dt * 10); }
@@ -2417,7 +2519,7 @@ function runAutotest(scene) {
       R.pass.profileUI = R.detail.profileUI.labelText === scene.profile.name
         && (R.detail.profileUI.panelName || '').indexOf(scene.profile.name) === 0
         && R.detail.profileUI.ringExists && R.detail.profileUI.markerExists
-        && R.detail.profileUI.versionText === 'P1-4.5' && ptrTotal >= 3;
+        && R.detail.profileUI.versionText === 'P1-4.6' && ptrTotal >= 3;
       // ⑩ P1 創角姓名驗證（v1.1 文案）：長度/空白/符號三類
       {
         const V = window.__YY_VALIDATE_NAME;
