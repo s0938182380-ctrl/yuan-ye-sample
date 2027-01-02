@@ -1,4 +1,19 @@
-/* 《原野新章》P1-4.8（整合包：P1-4.1 補給＋NPC 全員對話併入熱修主線，2027-01-02）：
+/* 《原野新章》P1-5（轉職包：Job 10 → 六個一轉，2027-01-02）：
+ *  ①起始職業正名新芽旅人（novice、普攻 sprout_shot 數值同舊 wind_shot、無蓄力）；
+ *  ②轉職流程：Job 10 後任務欄＋萊恩對話出現指引 → 教堂轉職官・賽門（站位讀
+ *  maps 表教堂區相對錨點）→ 對話選六職業（各一句定位）→ 二次確認 → reducer
+ *  CHANGE_JOB 落地（門檻/一生一次/職業綁定普攻 JOB_MISMATCH 全在 reducer 把關）；
+ *  ③六職業普攻分流（jobs 表 attack 型態＋skills 表數值）：鋒衛劍・近戰、風射手弓・
+ *  蓄力三階（專屬）、星術師法彈・遠程、影行者匕首・近戰快攻、祝癒師權杖・近戰、
+ *  行商短棍・近戰＋金幣 ×1.2；近戰走「目標距離判定＋揮擊演出」、不用箭圖/箭邏輯；
+ *  ④HUD/名牌/攻擊鈕字隨職業；舊存檔 boot 遷移（未滿 Job 10 回新芽旅人、已達者
+ *  視為已轉職風射手）。角色專屬圖未換（沿用風射手套圖）——美術債見 P1-REPORT-5.md。
+ * P1-5 併入 P1-4.9 攻擊一致性熱修（2027-01-03）：野外 ATTACK 改攜帶發射座標 playerPos＋
+ *  飛行距離 shotDistPx，reducer 以像素度量驗證結算（詳 P1-REPORT-4.9／P1-REPORT-5-MERGE.md）。
+ *  職業交互：弓系（wind_shot/sprout_shot）與星術師法彈（star_bolt）走像素路徑——投射物
+ *  出生記 fromGx/fromGy、命中回報 shotDistPx、存活距離讀「該技能自己」的 rangePx；
+ *  近戰四職業維持目標距離判定（swingField 先補 MOVE 同步、不帶視圖欄位）。
+ * 《原野新章》P1-4.8（整合包：P1-4.1 補給＋NPC 全員對話併入熱修主線，2027-01-02）：
  *  ①坐下回 SP 走 reducer（SET_SITTING/REST_TICK，3 秒一跳、未來技能回復手段）；
  *  ②回城免費補箭（ENTER_MAP plaza 補至上限＋ARROWS_REFILLED 明示橫幅，P1 暫定）；
  *  ③顯示＝實際（雙場景 HUD 全量同步 store；廣場 HP 例外採「store 值有變才採用」，
@@ -155,6 +170,16 @@ const store = {
     if (save && save.version === 1 && save.state && save.state.player) {
       this.state = save.state;
       window.__YY_PROFILE = save.profile || { name: save.state.player.name, gender: save.state.player.gender };
+      // P1-5 存檔遷移：舊存檔（P1 先行版 jobId='wind_archer'、無 jobChanged 欄）——
+      // Job 未滿 10 者回新芽旅人（普攻改 sprout_shot、數值同值、等級/經驗/進度不變）；
+      // 已達 Job 10 者視為已轉職風射手（不剝奪已練成的弓手身分、免再跑轉職流程）。
+      const pl0 = this.state.player;
+      if (pl0.jobChanged === undefined) {
+        if (pl0.jobId === 'wind_archer' && pl0.jobLevel >= 10) pl0.jobChanged = true;
+        else if (pl0.jobId === 'wind_archer') { pl0.jobId = 'novice'; pl0.jobChanged = false; }
+        else pl0.jobChanged = false;
+        this.dirty = true;
+      }
       return this.state;
     }
     const profile = window.__YY_PROFILE || { name: '風射手', gender: 'F' };
@@ -174,6 +199,19 @@ const store = {
   },
   player() { return this.state ? this.state.player : null; }
 };
+// ================= P1-5：職業 helpers（呈現/分流一律查表，不寫死） =================
+const jobDefOf = () => {
+  const pl = store.player();
+  const T = window.YY_TABLES.jobs || {};
+  return (pl && T[pl.jobId]) || T.novice || {};
+};
+const jobNameOf = () => jobDefOf().name || '新芽旅人';
+const atkProfileOf = () => jobDefOf().attack || { skillId: 'sprout_shot', type: 'ranged', btnLabel: '射', resource: 'arrows' };
+const atkSkillOf = () => (window.YY_TABLES.skills || {})[atkProfileOf().skillId] || {};
+const isArcherJob = () => { const pl = store.player(); return !!pl && pl.jobId === 'wind_archer'; };
+// 轉職資格（任務欄指引/萊恩/賽門共用）：Job 滿 10 且尚未轉職
+const canChangeJob = () => { const pl = store.player(); return !!pl && !pl.jobChanged && pl.jobLevel >= 10; };
+
 window.__YY_STORE = store;
 window.addEventListener('beforeunload', () => store.save());
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') store.save(); });
@@ -622,6 +660,13 @@ class PlazaScene extends Phaser.Scene {
     // P1-4 五分區重佈（9 名不變）：萊恩回西側靶場、治癒師與衛兵守教堂、小葵在住宅巷花圃邊
     this.npcKnight = mk(6, 21, 'npc_knight', 98, '見習騎士・萊恩', { r: 13, id: 'knight' });
     this.npcHealer = mk(37, 11.5, 'npc_healer', 98, '治癒師・莉莉亞', { r: 13, id: 'healer' });
+    // P1-5：轉職官・賽門（教堂區）——站位只讀 maps 表：教堂區 rect 左上角＋officerSpot 相對偏移
+    // （座標不寫死本檔，擴圖重排只改資料表；npc_knight 套圖＋冷藍染色與萊恩/羅安區隔，專屬圖為美術債）
+    {
+      const cz = window.YY_TABLES.maps.plaza.zones.church;
+      const sgx = cz.rect.gx[0] + cz.officerSpot.dx, sgy = cz.rect.gy[0] + cz.officerSpot.dy;
+      this.npcJobchanger = mk(sgx, sgy, 'npc_knight', 100, '轉職官・賽門', { r: 13, tint: 0xC9D6FF, id: 'jobchanger' });
+    }
     mk(8.5, 23, 'char_sit', 84, '休息中的弓手', { id: 'sitting_archer' });
     // 市集商人／教堂衛兵／賣花女孩／廣場旅人
     mk(35.5, 17.5, 'npc_merchant', 96, '商人・柯琳', { r: 13, flip: true, id: 'merchant' });
@@ -744,7 +789,7 @@ class PlazaScene extends Phaser.Scene {
     this.charge = null; this.freezeUntil = 0; this.stepSide = 1;
     // v4 修2：主角標記三件——腳下金色光圈（呼吸脈動）／頭上名牌（創角姓名）／遮擋時▼標記
     this.playerRing = this.add.ellipse(px, py - 2, 62, 23, 0xFFD76A, 0.16).setStrokeStyle(4, 0xFFD76A, 0.95);
-    this.playerLabel = this.add.text(px, py - 146, this.profile.name, {
+    this.playerLabel = this.add.text(px, py - 146, `${this.profile.name}\n${jobNameOf()}`, {
       fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#FFD76A',
       backgroundColor: 'rgba(96,74,32,0.88)', padding: { x: 6, y: 2 }
     }).setOrigin(0.5, 1).setDepth(py + 4);
@@ -774,7 +819,7 @@ class PlazaScene extends Phaser.Scene {
         this.player.hp = store.player().hp; this.player.sp = store.player().sp;
       }
     }
-    if (this.playerLabel) this.playerLabel.setText(this.profile.name);
+    if (this.playerLabel) this.playerLabel.setText(`${this.profile.name}\n${jobNameOf()}`);
     this.refreshStatusUI();
   }
 
@@ -940,7 +985,7 @@ class PlazaScene extends Phaser.Scene {
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
     // v4 修4：畫面內版本號常駐（吉兒要求防混版）；P1-3 附修2：改 P1-3＋加深色底——原白字在廣場淺色背景上看不見
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.8', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-5', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildTouchControls(ui);
     // P1-4.7：城市地圖鈕（右側功能區、任務窗下方；手機可點，桌機另有 M 鍵）。
@@ -988,7 +1033,7 @@ class PlazaScene extends Phaser.Scene {
     const pl = store.player();
     if (!pl) return;
     const EXP = window.YY_TABLES.exp;
-    if (this.nameText) this.nameText.setText(`${pl.name}  Base Lv.${pl.baseLevel} / Job Lv.${pl.jobLevel}`);
+    if (this.nameText) this.nameText.setText(`${pl.name}（${jobNameOf()}） Base Lv.${pl.baseLevel} / Job Lv.${pl.jobLevel}`);
     if (this.expText) {
       const bn = EXP[pl.baseLevel] ? EXP[pl.baseLevel].baseNext : '—';
       const jn = EXP[pl.jobLevel] ? EXP[pl.jobLevel].jobNext : '—';
@@ -1001,7 +1046,9 @@ class PlazaScene extends Phaser.Scene {
     if (this.hpBar) this.drawBars(); // P1-4.1（P1-4.8 併入）：狀態列數字/條同步 store（refreshStatusUI 每 200ms 呼叫，坐下回復跟得上）
     if (this.questText) {
       const q = pl.quests.windbell;
-      this.questText.setText(q === 'done' ? '任務完成 ✓\n第一步，聽風鈴\n→ 下一步：找賣花女孩・小葵'
+      // P1-5：可轉職時任務欄優先顯示轉職指引（地點/人名為資料表與定案 NPC 名，不涉地圖座標）
+      this.questText.setText(canChangeJob() ? '轉職指引：Job Lv.10 達成！\n到教堂找轉職官・賽門，選擇你的一轉職業'
+        : q === 'done' ? '任務完成 ✓\n第一步，聽風鈴\n→ 下一步：找賣花女孩・小葵'
         : q === 'active' ? '任務：第一步，聽風鈴\n前往風鈴柱 0/1'
         : '任務：找見習騎士・萊恩聊聊（西側' + window.YY_TABLES.maps.plaza.zones.range.name + '）'); // 區域名讀 maps 表 zones
     }
@@ -1070,7 +1117,8 @@ class PlazaScene extends Phaser.Scene {
     const Z = window.YY_TABLES.maps.plaza.zones;
     if (gx >= 21.5 && gx <= 26.5 && gy >= 33.2) return Z.gate;          // 南門哨站（傳送點周邊）
     if (gx >= 25.2 && gx <= 29.8 && gy >= 32.6 && gy <= 34.85) return Z.inn; // 晚風客棧門前
-    if (gx >= 33 && gx <= 45 && gy >= 2 && gy <= 11) return Z.church;
+    const cr = Z.church.rect; // P1-5：教堂區矩形改讀 maps 表（與轉職官錨點同源）
+    if (cr && gx >= cr.gx[0] && gx <= cr.gx[1] && gy >= cr.gy[0] && gy <= cr.gy[1]) return Z.church;
     if (gx >= 31 && gx <= 41 && gy >= 12 && gy <= 22) return Z.market;
     if (gx >= 3 && gx <= 12 && gy >= 20 && gy <= 29) return Z.range;
     if (gx >= 16 && gx <= 30 && gy >= 26 && gy <= 34) return Z.residential;
@@ -1305,8 +1353,23 @@ class PlazaScene extends Phaser.Scene {
     if (this.dialogue) return;
     if (this.npcCooldown && this.time.now < (this.npcCooldown[id] || 0)) return;
     const D = (window.YY_TABLES.dialogues || {})[id];
+    if (id === 'jobchanger') { this.talkJobchanger(); return; }
     if (id === 'knight') {
       const pl = store.player();
+      // P1-5：轉職指引優先於任務回訪句——可轉職時萊恩指向教堂；已轉職給一句回訪話
+      if (pl && canChangeJob()) {
+        this.startDialogue(D.name, [
+          '你的 Job 經驗已經練到 10 級了——可以轉職了！',
+          '去教堂找轉職官・賽門吧，他會讓你選一條一轉的路。選之前想清楚，選了就是一輩子。'
+        ], null, 'knight');
+        return;
+      }
+      if (pl && pl.jobChanged) {
+        this.startDialogue(D.name, [
+          `${jobNameOf()}——好！路選好了就往前走，新章城的風會陪著你。`
+        ], null, 'knight');
+        return;
+      }
       if (pl && pl.quests.windbell === 'not_started') { this.startGuideDialogue(); return; }
       if (D) {
         const lines = pl && pl.quests.windbell === 'done' ? D.linesDone : D.linesActive;
@@ -1319,6 +1382,144 @@ class PlazaScene extends Phaser.Scene {
   }
   // P1-2 修A：點萊恩/提示開引導對話（舊入口保留，內部轉 tryTalkNpc；driver/autotest 仍呼叫此名）
   tryTalkKnight() { this.tryTalkNpc('knight'); }
+
+  // ---------- P1-5：轉職官・賽門三態對話＋選職介面 ----------
+  talkJobchanger() {
+    const pl = store.player();
+    const D = (window.YY_TABLES.dialogues || {}).jobchanger;
+    if (!pl || !D) return;
+    if (pl.jobChanged) {
+      this.startDialogue(D.name, [`你選的路是【${jobNameOf()}】。`, ...(D.linesChanged || [])], null, 'jobchanger');
+      return;
+    }
+    if (pl.jobLevel < 10) {
+      this.startDialogue(D.name, [
+        ...(D.lines || []),
+        `你現在是 Job Lv.${pl.jobLevel}，還差 ${10 - pl.jobLevel} 級。去風鈴原野練練——兔子好欺負，刺殼蟲給的經驗多些。`
+      ], null, 'jobchanger');
+      return;
+    }
+    this.startDialogue(D.name, [
+      '你的 Job 經驗已經滿 10 級了——新芽旅人，走到分岔路口了。',
+      '六條路，選一條。慢慢看，每條路我都替你寫了一句話。'
+    ], () => this.openJobChoice(), 'jobchanger');
+  }
+
+  // 選職介面（全域 UI 層）：六職業列表（名＋一句定位，讀 jobs 表）→ 點選 → 二次確認 → CHANGE_JOB。
+  // 開啟期間以 jobChoiceOpen 擋場景輸入（同 mapOpen 規格）；列/鈕本人 setScrollFactor(0) 防命中偏移。
+  buildJobChoice() {
+    const W = this.scale.width, H = this.scale.height;
+    const c = this.add.container(0, 0).setScrollFactor(0).setDepth(10060).setVisible(false);
+    const dim = this.add.rectangle(0, 0, W, H, 0x2A2438, 0.55).setOrigin(0).setScrollFactor(0);
+    const PW = 620, PH = 356, PX = (W - PW) / 2, PY = (H - PH) / 2;
+    const bg = this.add.graphics();
+    bg.fillStyle(0xFFF9EE, 0.97); bg.fillRoundedRect(PX, PY, PW, PH, 12);
+    bg.lineStyle(2, 0xB08968, 1); bg.strokeRoundedRect(PX, PY, PW, PH, 12);
+    this.jobChoiceTitle = this.add.text(W / 2, PY + 16, '選擇一轉職業', { fontFamily: 'sans-serif', fontSize: '19px', fontStyle: 'bold', color: '#5A4A5A' }).setOrigin(0.5, 0);
+    this.jobChoiceRows = [];
+    const jobs = window.YY_TABLES.jobs || {};
+    const ids = Object.keys(jobs).filter(j => jobs[j].firstJob);
+    ids.forEach((jid, i) => {
+      const ry = PY + 52 + i * 42;
+      const rowBg = this.add.rectangle(PX + 24, ry, PW - 48, 36, 0xFFFFFF, 0.65).setOrigin(0).setStrokeStyle(1.5, 0xD8C9A8).setScrollFactor(0);
+      const rowTx = this.add.text(PX + 40, ry + 8, `【${jobs[jid].name}】${jobs[jid].desc}`, {
+        fontFamily: 'sans-serif', fontSize: '13.5px', color: '#5A4A5A', wordWrap: { width: PW - 90, useAdvancedWrap: true }
+      });
+      rowBg.setInteractive();
+      rowBg.on('pointerdown', () => this.selectJobChoice(jid));
+      c.add([rowBg, rowTx]);
+      this.jobChoiceRows.push({ bg: rowBg, tx: rowTx, jobId: jid });
+    });
+    const cancelY = PY + PH - 38;
+    this.jobChoiceCancel = this.add.text(W / 2, cancelY, '再想想（離開）', {
+      fontFamily: 'sans-serif', fontSize: '14px', color: '#8A7A6A',
+      backgroundColor: 'rgba(216,201,168,0.5)', padding: { x: 12, y: 5 }
+    }).setOrigin(0.5, 0).setScrollFactor(0);
+    this.jobChoiceCancel.setInteractive();
+    this.jobChoiceCancel.on('pointerdown', () => this.closeJobChoice());
+    // 二次確認層（同容器內切換顯示）
+    this.jobConfirmText = this.add.text(W / 2, PY + 84, '', {
+      fontFamily: 'sans-serif', fontSize: '16px', color: '#5A4A5A', align: 'center',
+      wordWrap: { width: PW - 90, useAdvancedWrap: true }, lineSpacing: 8
+    }).setOrigin(0.5, 0).setVisible(false);
+    const mkConfirmBtn = (dx, label, cb) => {
+      const b = this.add.text(W / 2 + dx, PY + PH - 92, label, {
+        fontFamily: 'sans-serif', fontSize: '16px', fontStyle: 'bold', color: '#FFFFFF',
+        backgroundColor: '#B08968', padding: { x: 18, y: 8 }
+      }).setOrigin(0.5, 0).setScrollFactor(0).setVisible(false);
+      b.setInteractive();
+      b.on('pointerdown', cb);
+      return b;
+    };
+    this.jobConfirmOk = mkConfirmBtn(-90, '確定轉職', () => this.confirmJobChoice());
+    this.jobConfirmBack = mkConfirmBtn(90, '返回重選', () => this.showJobList());
+    c.add([dim, bg, this.jobChoiceTitle, this.jobChoiceCancel, this.jobConfirmText, this.jobConfirmOk, this.jobConfirmBack]);
+    this.jobChoiceBox = c;
+    this.jobChoiceOpen = false;
+  }
+  showJobList() {
+    this.jobChoiceSel = null;
+    if (this.jobChoiceTitle) this.jobChoiceTitle.setText('選擇一轉職業');
+    for (const r of this.jobChoiceRows || []) { r.bg.setVisible(true); r.tx.setVisible(true); }
+    if (this.jobChoiceCancel) this.jobChoiceCancel.setVisible(true);
+    if (this.jobConfirmText) this.jobConfirmText.setVisible(false);
+    if (this.jobConfirmOk) this.jobConfirmOk.setVisible(false);
+    if (this.jobConfirmBack) this.jobConfirmBack.setVisible(false);
+  }
+  openJobChoice() {
+    if (!this.jobChoiceBox) this.buildJobChoice();
+    this.showJobList();
+    this.jobChoiceOpen = true;
+    this.jobChoiceBox.setVisible(true);
+    this.player.vx = 0; this.player.vy = 0;
+  }
+  closeJobChoice() {
+    this.jobChoiceOpen = false;
+    this.jobChoiceSel = null;
+    if (this.jobChoiceBox) this.jobChoiceBox.setVisible(false);
+    // 關閉後給賽門短冷卻，避免同一次點按餘波重開對話
+    this.npcCooldown = this.npcCooldown || {};
+    this.npcCooldown.jobchanger = this.time.now + 1500;
+  }
+  selectJobChoice(jobId) {
+    const job = (window.YY_TABLES.jobs || {})[jobId];
+    if (!job) return;
+    this.jobChoiceSel = jobId;
+    for (const r of this.jobChoiceRows || []) { r.bg.setVisible(false); r.tx.setVisible(false); }
+    if (this.jobChoiceCancel) this.jobChoiceCancel.setVisible(false);
+    if (this.jobChoiceTitle) this.jobChoiceTitle.setText('再確認一次');
+    this.jobConfirmText.setText(`確定要成為【${job.name}】嗎？\n${job.desc}\n（轉職後不可更改，六圍與等級會保留）`);
+    this.jobConfirmText.setVisible(true);
+    this.jobConfirmOk.setVisible(true);
+    this.jobConfirmBack.setVisible(true);
+  }
+  confirmJobChoice() {
+    const jobId = this.jobChoiceSel;
+    if (!jobId) return;
+    const r = store.dispatch('CHANGE_JOB', { jobId });
+    if (r.rejected) { this.closeJobChoice(); return; }
+    store.save();
+    this.closeJobChoice();
+    this.refreshStatusUI();
+    this.refreshJobPresentation();
+    const ev = r.events.find(e => e.type === 'JOB_CHANGED');
+    const p = this.player;
+    this.spawnSparks(p.x, p.y - 60, 16, 0xFFD76A);
+    this.spawnSparks(p.x, p.y - 60, 10, 0xBFEAFF);
+    this.sfxHit(true);
+    if (AUTOTEST) testLog.jobChanged = (testLog.jobChanged || 0) + 1;
+    this.startDialogue('轉職官・賽門', [
+      `鐘聲為你響了——從今天起，你是【${ev ? ev.jobName : jobNameOf()}】。`,
+      '去吧，用新的身分，把新章城走透。'
+    ], null, 'jobchanger');
+  }
+  // 轉職後呈現同步：名牌（姓名＋職業）與攻擊鈕字（兩場景各自的 refresh 由場景切換時補跑）
+  refreshJobPresentation() {
+    const pl = store.player();
+    if (!pl) return;
+    if (this.playerLabel) { try { this.playerLabel.setText(`${pl.name}\n${jobNameOf()}`); } catch (e) { /* B2 同型防護 */ } }
+    if (this.shootBtnText) { try { this.shootBtnText.setText(atkProfileOf().btnLabel); } catch (e) { /* 同上 */ } }
+  }
   // 走到風鈴柱：送 QUEST_TRIGGER，成功 → 領獎＋完成演出
   tryCompleteWindbell() {
     const r = store.dispatch('QUEST_TRIGGER', { questId: 'windbell' });
@@ -1384,6 +1585,7 @@ class PlazaScene extends Phaser.Scene {
       c.btnRadius = r; // P1-2：供自動驗證量測
       c.on('pointerdown', () => down());
       if (up) { c.on('pointerup', () => up()); c.on('pointerout', () => up()); }
+      c.labelText = t; // P1-5：攻擊鈕字隨職業切換（refreshJobPresentation 讀此改字）
       ui.add([c, t]); return c;
     };
     // P1-2 修D：按鈕再放大（射 r=58、坐/擊 r=48），位置重排：右/下離邊 ≥18px、鈕間不重疊、不遮小地圖（右上 y≤174）與底部提示列
@@ -1392,11 +1594,14 @@ class PlazaScene extends Phaser.Scene {
       sit: mkBtn(W - 196, H - 70, 48, '坐', () => this.toggleSit()),
       hit: mkBtn(W - 78, H - 248, 48, '擊', () => this.tryHurt())
     };
+    this.shootBtnText = this.touchBtns.shoot.labelText; // P1-5
+    if (this.shootBtnText) this.shootBtnText.setText(atkProfileOf().btnLabel);
     this.input.on('pointerdown', p => {
       this.ensureAudio();
       // P1-4.7：城市地圖開啟中——關閉由地圖 dim 層自己的 handler 處理（開啟後 300ms 守衛在該處），
       // 場景級 handler 直接不介入（不推進對話、不起搖桿）
       if (this.mapOpen) return;
+      if (this.jobChoiceOpen) return; // P1-5：選職介面開啟中同規格（操作走介面本人 handler）
       // P1-2 修A：對話中點任意處＝推進對話（X 鈕範圍交給 X 自己處理；開框 300ms 內的同一次點按不推進，避免點 NPC 開框順手跳句）
       if (this.dialogue) {
         const cp = this.dlgClosePos;
@@ -1425,19 +1630,19 @@ class PlazaScene extends Phaser.Scene {
     // 沒守衛——對話開著按空白會在框後蓄力放箭、按 C 會坐下。改：J 回歸純攻擊鍵（與野外一致），
     // 對話推進只走「點擊任意處 / Enter」；對話中所有動作鍵一律不觸發。
     // P1-4.7：城市地圖開啟中同對話規格——所有動作鍵不觸發（mapOpen 守衛）。
-    this.input.keyboard.on('keydown-J', () => { if (this.dialogue || this.mapOpen) return; this.ensureAudio(); this.startCharge(); });
+    this.input.keyboard.on('keydown-J', () => { if (this.dialogue || this.mapOpen || this.jobChoiceOpen) return; this.ensureAudio(); this.startCharge(); });
     this.input.keyboard.on('keyup-J', () => this.releaseShot());
     this.input.keyboard.on('keydown-ENTER', () => { if (this.dialogue) this.advanceDialogue(); });
-    this.input.keyboard.on('keydown-SPACE', () => { if (this.dialogue || this.mapOpen) return; this.ensureAudio(); this.startCharge(); });
+    this.input.keyboard.on('keydown-SPACE', () => { if (this.dialogue || this.mapOpen || this.jobChoiceOpen) return; this.ensureAudio(); this.startCharge(); });
     this.input.keyboard.on('keyup-SPACE', () => this.releaseShot());
-    this.input.keyboard.on('keydown-C', () => { if (this.dialogue || this.mapOpen) return; this.toggleSit(); });
-    this.input.keyboard.on('keydown-H', () => { if (this.dialogue || this.mapOpen) return; this.tryHurt(); });
+    this.input.keyboard.on('keydown-C', () => { if (this.dialogue || this.mapOpen || this.jobChoiceOpen) return; this.toggleSit(); });
+    this.input.keyboard.on('keydown-H', () => { if (this.dialogue || this.mapOpen || this.jobChoiceOpen) return; this.tryHurt(); });
     // P1-4.7：M 開關城市地圖（對話中不開，避免兩層疊加）
     this.input.keyboard.on('keydown-M', () => { if (this.dialogue) return; this.toggleCityMap(); });
     // P1-3 附修1（吉兒桌機複測）：對話中 X 鍵／Esc 也能關閉——原只有滑鼠點右上 X 鈕有效，鍵盤玩家關不掉。
     // 語意與 X 鈕相同：中途關閉、不觸發 onDone、同 NPC 進 1.5 秒冷卻（closeDialogue 內建）。
     // P1-4.7：Esc 先關城市地圖（若開著），其次才是關對話。
-    this.input.keyboard.on('keydown-ESC', () => { if (this.mapOpen) { this.closeCityMap(); return; } if (this.dialogue) this.closeDialogue(); });
+    this.input.keyboard.on('keydown-ESC', () => { if (this.jobChoiceOpen) { this.closeJobChoice(); return; } if (this.mapOpen) { this.closeCityMap(); return; } if (this.dialogue) this.closeDialogue(); });
     this.input.keyboard.on('keydown-X', () => { if (this.dialogue) this.closeDialogue(); });
   }
 
@@ -1503,16 +1708,71 @@ class PlazaScene extends Phaser.Scene {
   startCharge() {
     const p = this.player;
     if (this.time.now < this.shootCd || p.state === 'sit' || p.state === 'hurt' || this.charge) return;
+    // P1-5：普攻依職業分流——近戰即時揮擊、星術師即時法彈，只有弓系（新芽/風射手）走蓄力流程
+    const prof = atkProfileOf();
+    if (prof.type === 'melee') { this.swingPlaza(); return; }
+    if (prof.skillId === 'star_bolt') { this.boltPlaza(); return; }
     this.charge = { t: 0, max: 0.65, tier: 0, maxCue: false };
     p.state = 'charge';
     this.applyChargeFrame(0);
+  }
+
+  // P1-5 近戰揮擊（廣場練習版）：揮擊演出＋目標距離判定（胸前點到靶/攤靶/練習兔中心 <= 30+射程格×36px）
+  // ——判定方式與野外 swingField 同口徑（目標距離制、非面向扇形），本地練習結算沿 hitTarget。
+  swingPlaza() {
+    const p = this.player;
+    const sk = atkSkillOf(), prof = atkProfileOf();
+    this.shootCd = this.time.now + (sk.cooldownTicks || 10) * 50;
+    p.state = 'shoot';
+    this.setPose('shoot');
+    this.swingFx(p.x, p.y, prof.skillId);
+    this.sfxShoot(0.5);
+    const cx = p.x, cy = p.y - 55, reach = 30 + (sk.range || 1.3) * 36;
+    const b = this.bunny;
+    if (Math.hypot(cx - this.targetCenter.x, cy - this.targetCenter.y) <= reach) this.hitTarget('target', this.targetCenter.x, this.targetCenter.y, 0);
+    else if (Math.hypot(cx - this.stallTarget.x, cy - this.stallTarget.y) <= reach) this.hitTarget('stall', this.stallTarget.x, this.stallTarget.y, 0);
+    else if (b && !b.dead && Math.hypot(cx - b.x, cy - (b.y - b.bodyY)) <= reach) this.hitTarget('bunny', b.x, b.y - b.bodyY, 0);
+    this.time.delayedCall(200, () => { if (p.state === 'shoot') { p.state = 'idle'; this.setPose('idle'); } });
+  }
+  // P1-5 星術師法彈（廣場練習版）：紫色法彈投射物（沿 this.arrows 迴圈命中靶/兔，tier 恆 0）
+  boltPlaza() {
+    const p = this.player;
+    const sk = atkSkillOf();
+    this.shootCd = this.time.now + (sk.cooldownTicks || 14) * 50;
+    p.state = 'shoot';
+    this.setPose('shoot');
+    this.spawnBoltPlaza();
+    this.sfxShoot(0.6);
+    this.time.delayedCall(200, () => { if (p.state === 'shoot') { p.state = 'idle'; this.setPose('idle'); } });
+  }
+  spawnBoltPlaza() {
+    const p = this.player, v = DIR_VEC[p.dir];
+    const a = this.add.image(p.x + v[0] * 30, p.y - 62 + v[1] * 10, 'dot');
+    a.setDepth(p.y + 60).setScale(3.2).setTint(0x9A7FD4);
+    a.vx = v[0] * 940; a.vy = v[1] * 940; a.speed = 940; a.dist = 0; a.dead = false;
+    a.tier = 0; a.power = 1; a.kind = 'bolt';
+    a.trailT = 0; a.trailMs = 12; a.trailTint = 0xB49AD6; a.trailAlpha = 0.7; a.trailScale = 1.1;
+    a.glowImg = this.add.image(a.x, a.y, 'spark').setTint(0xB49AD6).setAlpha(0.55).setScale(2.6).setDepth(p.y + 59);
+    this.arrows.push(a);
+  }
+  // P1-5 揮擊弧光（兩場景同型）：面向方向的弧線一閃即逝；祝癒師金色、其餘近戰銀白
+  swingFx(x, y, skillId) {
+    const v = DIR_VEC[this.player.dir];
+    const cx = x + v[0] * 46, cy = y - 58 + v[1] * 22;
+    const g = this.add.graphics().setDepth(y + 70);
+    g.lineStyle(5, skillId === 'mace_smash' ? 0xFFD76A : 0xEAF2FF, 0.9);
+    const mid = Math.atan2(v[1], v[0]);
+    g.beginPath(); g.arc(cx, cy, 30, mid - 0.95, mid + 0.95, false); g.strokePath();
+    this.tweens.add({ targets: g, alpha: 0, duration: 170, onComplete: () => g.destroy() });
+    if (AUTOTEST) testLog.swings = (testLog.swings || 0) + 1;
   }
 
   releaseShot() {
     const p = this.player;
     if (!this.charge) return;
     // P1-4.6：放開瞬間依按住秒數分階（倍率進本地結算與 testLog；野外由 reducer 查表）
-    const tier = chargeTierOf(this.charge.t);
+    // P1-5：蓄力三階為風射手專屬——新芽旅人同手勢放箭但恆階 0（reducer 端 sprout_shot 無 chargeTiers 雙保險）
+    const tier = isArcherJob() ? chargeTierOf(this.charge.t) : 0;
     const mult = chargeMultOf(tier);
     testLog.charges.push(mult);
     testLog.tiers.push(tier);
@@ -1714,7 +1974,7 @@ class PlazaScene extends Phaser.Scene {
         this.charge.t += dt;
         const r = Math.min(1, this.charge.t / this.charge.max);
         this.applyChargeFrame(r);
-        const tier = chargeTierOf(this.charge.t);
+        const tier = isArcherJob() ? chargeTierOf(this.charge.t) : 0; // P1-5：蓄力演出分階僅風射手
         this.charge.tier = tier;
         if (tier === 2 && !this.charge.maxCue) { this.charge.maxCue = true; this.sfxMaxCharge(); }
         const cg = this.chargeGfx; cg.clear(); cg.setDepth(p.y + 95);
@@ -2039,7 +2299,7 @@ class FieldScene extends Phaser.Scene {
     this.setPoseF('idle');
     this.shootCd = 0; this.arrows = []; this.charge = null; this.freezeUntil = 0;
     this.playerRing = this.add.ellipse(px, py - 2, 62, 23, 0xFFD76A, 0.16).setStrokeStyle(4, 0xFFD76A, 0.95);
-    this.playerLabel = this.add.text(px, py - 146, pl.name, {
+    this.playerLabel = this.add.text(px, py - 146, `${pl.name}\n${jobNameOf()}`, {
       fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#FFD76A',
       backgroundColor: 'rgba(96,74,32,0.88)', padding: { x: 6, y: 2 }
     }).setOrigin(0.5, 1).setDepth(py + 4);
@@ -2349,13 +2609,17 @@ class FieldScene extends Phaser.Scene {
   }
 
   // ---------- 攻擊結算：箭命中 → 送 ATTACK 指令 → 照 events 呈現（客戶端不自算傷害） ----------
-  performAttack(view, chargeTier = 0) {
+  performAttack(view, chargeTier = 0, skillId = atkProfileOf().skillId, shot = null) {
     const r = store.dispatch('ATTACK', {
-      skillId: 'wind_shot', targetId: view.instanceId, chargeTier,
-      monsterPos: { gx: Math.round(view.viewGx * 100) / 100, gy: Math.round(view.viewGy * 100) / 100 }
+      skillId, targetId: view.instanceId, chargeTier,
+      monsterPos: { gx: Math.round(view.viewGx * 100) / 100, gy: Math.round(view.viewGy * 100) / 100 },
+      // P1-4.9：視圖飛行回報（發射座標＋飛行距離）；無 shot（近戰揮擊/autotest 直接呼叫）時不帶 → reducer 走 legacy 判定
+      ...(shot && shot.playerPos ? { playerPos: shot.playerPos, shotDistPx: shot.shotDistPx } : {})
     });
     if (r.rejected) {
-      if (r.rejected.reason === 'OUT_OF_RANGE') this.floatText(view.container.x, view.container.y - 100, '太遠了', '#FFFFFF', '16px');
+      // P1-4.9：POSITION_DESYNC 理論上合法玩法不會觸發（寬容 1.6 格＞最大落差）；觸發即記 log 供診斷
+      if (r.rejected.reason === 'POSITION_DESYNC') { testLog.desync = (testLog.desync || 0) + 1; this.floatText(this.player.x, this.player.y - 150, '位置同步中…', '#FFFFFF', '13px'); }
+      else if (r.rejected.reason === 'OUT_OF_RANGE') this.floatText(view.container.x, view.container.y - 100, '太遠了', '#FFFFFF', '16px');
       else if (r.rejected.reason === 'TOO_CLOSE') this.floatText(view.container.x, view.container.y - 100, '太近了', '#FFFFFF', '16px');
       // P1-4.7 規則變更後：普攻 INSUFFICIENT_RESOURCE 只會來自箭矢不足（SP 不再擋箭）；
       // P1-4.8：缺箭改走 resFeedback（警示色＋音效＋微震，與蓄力前預檢同口徑）；
@@ -2442,22 +2706,87 @@ class FieldScene extends Phaser.Scene {
   startChargeF() {
     const p = this.player;
     if (this.time.now < this.shootCd || p.state === 'sit' || p.state === 'hurt' || this.charge) return;
+    // P1-5：普攻依職業分流——近戰即時揮擊、星術師即時法彈，只有弓系走蓄力流程
+    const prof = atkProfileOf();
+    if (prof.type === 'melee') { this.swingField(); return; }
+    if (prof.skillId === 'star_bolt') { this.boltField(); return; }
     // P1-4.1（P1-4.8 併入，照新前提修訂）：蓄力前預檢 store 資源——不足直接回饋、不進蓄力
     // （舊版要等箭命中才被 reducer 拒、回饋太晚）。普攻不扣 SP 後只查箭矢；SP 檢查保留查表
-    // 形式，未來技能 cost.mp>0 時自動生效。
+    // 形式，未來技能 cost.mp>0 時自動生效。P1-5：成本改讀當前職業普攻條目（弓系才耗箭）。
     const pl = store.player();
-    const cost = (window.YY_TABLES.skills.wind_shot || {}).cost || { arrows: 1, mp: 0 };
+    const cost = atkSkillOf().cost || { arrows: 1, mp: 0 };
     if (pl && pl.arrows < cost.arrows) { this.resFeedback('arrows'); return; }
     if (pl && pl.sp < cost.mp) { this.resFeedback('sp'); return; }
     this.charge = { t: 0, max: 0.65, tier: 0, maxCue: false };
     p.state = 'charge';
     this.applyChargeFrameF(0);
   }
+  // P1-5 近戰揮擊（野外）：目標距離判定——最近存活怪（視圖格子座標）<= skills 表 range 即命中，
+  // 先補一發 MOVE 同步玩家格子位置（MOVE 節流 200ms 會讓 reducer 端位置落後、近戰射程吃虧），
+  // 再走 performAttack（reducer 結算）。空揮有演出無結算；冷卻照 skills 表（shootCd 客戶端鎖）。
+  swingField() {
+    const p = this.player;
+    if (this.playerDead) return;
+    const sk = atkSkillOf(), prof = atkProfileOf();
+    this.shootCd = this.time.now + (sk.cooldownTicks || 10) * 50;
+    p.state = 'shoot';
+    this.setPoseF('shoot');
+    this.swingFxF(p.x, p.y, prof.skillId);
+    this.sfxShoot(0.5);
+    const [pgx, pgy] = this.fWorldToGrid(p.x, p.y);
+    let best = null, bd = 1e9;
+    for (const view of Object.values(this.monsterViews)) {
+      const m = store.state.monsters[view.instanceId];
+      if (!m || !m.alive || view.dead) continue;
+      const d = Math.max(Math.abs(view.viewGx - pgx), Math.abs(view.viewGy - pgy));
+      if (d < bd) { bd = d; best = view; }
+    }
+    if (best && bd <= (sk.range || 1.3)) {
+      store.dispatch('MOVE', { scene: 'windbell_field', gx: Math.round(pgx * 100) / 100, gy: Math.round(pgy * 100) / 100 });
+      this.performAttack(best, 0, prof.skillId);
+    }
+    this.time.delayedCall(180, () => { if (p.state === 'shoot') { p.state = 'idle'; this.setPoseF('idle'); } });
+  }
+  swingFxF(x, y, skillId) {
+    const v = DIR_VEC[this.player.dir];
+    const cx = x + v[0] * 46, cy = y - 58 + v[1] * 22;
+    const g = this.add.graphics().setDepth(y + 70);
+    g.lineStyle(5, skillId === 'mace_smash' ? 0xFFD76A : 0xEAF2FF, 0.9);
+    const mid = Math.atan2(v[1], v[0]);
+    g.beginPath(); g.arc(cx, cy, 30, mid - 0.95, mid + 0.95, false); g.strokePath();
+    this.tweens.add({ targets: g, alpha: 0, duration: 170, onComplete: () => g.destroy() });
+    testLog.swings = (testLog.swings || 0) + 1;
+  }
+  // P1-5 星術師法彈（野外）：即時發射紫色法彈，沿箭矢迴圈掃掠命中 → performAttack(star_bolt)
+  boltField() {
+    const p = this.player;
+    if (this.playerDead) return;
+    const sk = atkSkillOf();
+    this.shootCd = this.time.now + (sk.cooldownTicks || 14) * 50;
+    p.state = 'shoot';
+    this.setPoseF('shoot');
+    this.spawnBoltF();
+    this.sfxShoot(0.6);
+    this.time.delayedCall(200, () => { if (p.state === 'shoot') { p.state = 'idle'; this.setPoseF('idle'); } });
+  }
+  spawnBoltF() {
+    const p = this.player, v = DIR_VEC[p.dir];
+    const a = this.add.image(p.x + v[0] * 30, p.y - 62 + v[1] * 10, 'dot');
+    a.setDepth(p.y + 60).setScale(3.2).setTint(0x9A7FD4);
+    a.vx = v[0] * 940; a.vy = v[1] * 940; a.speed = 940; a.dist = 0; a.dead = false;
+    // P1-4.9（P1-5 併入）：法彈同箭——發射當下視圖格子座標隨彈攜帶，命中時進 ATTACK 供 reducer 驗證
+    const [bfgx, bfgy] = this.fWorldToGrid(p.x, p.y);
+    a.fromGx = Math.round(bfgx * 100) / 100; a.fromGy = Math.round(bfgy * 100) / 100;
+    a.tier = 0; a.power = 1; a.kind = 'bolt'; a.skillId = 'star_bolt';
+    a.trailT = 0; a.trailMs = 12; a.trailTint = 0xB49AD6; a.trailAlpha = 0.7; a.trailScale = 1.1;
+    a.glowImg = this.add.image(a.x, a.y, 'spark').setTint(0xB49AD6).setAlpha(0.55).setScale(2.6).setDepth(p.y + 59);
+    this.arrows.push(a);
+  }
   releaseShotF() {
     const p = this.player;
     if (!this.charge) return;
     // P1-4.6：放開瞬間分階；階別由箭帶著走，命中時進 ATTACK 指令（傷害 reducer 查表結算）
-    const tier = chargeTierOf(this.charge.t);
+    const tier = isArcherJob() ? chargeTierOf(this.charge.t) : 0; // P1-5：蓄力演出分階僅風射手
     testLog.charges.push(chargeMultOf(tier));
     testLog.tiers.push(tier);
     this.charge = null; this.chargeGfx.clear(); this.hideChargeArrowF();
@@ -2486,7 +2815,12 @@ class FieldScene extends Phaser.Scene {
     a.setRotation(Math.atan2(v[1], v[0])).setDepth(p.y + 60).setScale(CONF.scale);
     if (CONF.tint) a.setTint(CONF.tint);
     a.vx = v[0] * CONF.speed; a.vy = v[1] * CONF.speed; a.speed = CONF.speed; a.dist = 0; a.dead = false;
+    // P1-4.9：發射當下的視圖格子座標隨箭攜帶，命中時進 ATTACK 指令供 reducer 驗證/採信
+    // （修「視圖命中、reducer 以節流落差的 store 座標＋格距射程誤拒」——詳 P1-REPORT-4.9）
+    const [fgx, fgy] = this.fWorldToGrid(p.x, p.y);
+    a.fromGx = Math.round(fgx * 100) / 100; a.fromGy = Math.round(fgy * 100) / 100;
     a.tier = tier; a.power = chargeMultOf(tier);
+    a.skillId = atkProfileOf().skillId; // P1-5：命中時以此 skillId 送 reducer（弓系兩職業共用箭迴圈）
     a.trailT = 0; a.trailMs = CONF.trailMs; a.trailTint = CONF.trailTint; a.trailAlpha = CONF.trailAlpha; a.trailScale = CONF.trailScale;
     if (CONF.glow) {
       a.glowImg = this.add.image(a.x, a.y, 'spark').setTint(0xFFC95E).setAlpha(CONF.glow).setScale(2.4).setDepth(p.y + 59);
@@ -2617,7 +2951,7 @@ class FieldScene extends Phaser.Scene {
     ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 超出射程打不到，靠近一點 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.8', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-5', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildFieldTouch(ui);
     this._fieldHudPending = true; // B2：首次 refreshFieldHUD 延後到第一個 update frame（同廣場 'cut' 競態）
@@ -2634,7 +2968,7 @@ class FieldScene extends Phaser.Scene {
     // 即時顯示（onPlayerHit 另直接寫入 p.hp 雙保險）；廣場的「store 值有變才採用」口徑只適用
     // 廣場視圖層 tryHurt 假扣血，不移植到野外（取捨依任務書：怪物扣血即時可見為準）。
     p.hp = pl.hp; p.maxHp = pl.maxHp; p.sp = pl.sp; p.maxSp = pl.maxSp;
-    this.nameText.setText(`${pl.name}  Base Lv.${pl.baseLevel} / Job Lv.${pl.jobLevel}`);
+    this.nameText.setText(`${pl.name}（${jobNameOf()}） Base Lv.${pl.baseLevel} / Job Lv.${pl.jobLevel}`);
     const bar = (g, x, y, w, ratio, color) => {
       g.clear();
       g.fillStyle(0xD8CFBB, 1); g.fillRoundedRect(x, y, w, 8, 4);
@@ -2667,6 +3001,7 @@ class FieldScene extends Phaser.Scene {
       c.btnRadius = r; // P1-2：供自動驗證量測
       c.on('pointerdown', () => down());
       if (up) { c.on('pointerup', () => up()); c.on('pointerout', () => up()); }
+      c.labelText = t; // P1-5：攻擊鈕字隨職業切換（refreshJobPresentation 讀此改字）
       ui.add([c, t]); return c;
     };
     // P1-2 修D：同廣場放大規格（射 r=58、坐 r=48）
@@ -2674,6 +3009,8 @@ class FieldScene extends Phaser.Scene {
       shoot: mkBtn(W - 78, H - 122, 58, '射', () => { this.ensureAudio(); this.startChargeF(); }, () => this.releaseShotF()),
       sit: mkBtn(W - 196, H - 70, 48, '坐', () => this.toggleSitF())
     };
+    this.shootBtnText = this.touchBtns.shoot.labelText; // P1-5
+    if (this.shootBtnText) this.shootBtnText.setText(atkProfileOf().btnLabel);
     this.input.on('pointerdown', p => {
       this.ensureAudio();
       if (p.x < W * 0.45 && p.y > H * 0.4 && !this.joy.active) {
@@ -2788,7 +3125,7 @@ class FieldScene extends Phaser.Scene {
         this.charge.t += dt;
         const r = Math.min(1, this.charge.t / this.charge.max);
         this.applyChargeFrameF(r);
-        const tier = chargeTierOf(this.charge.t);
+        const tier = isArcherJob() ? chargeTierOf(this.charge.t) : 0; // P1-5：蓄力演出分階僅風射手
         this.charge.tier = tier;
         if (tier === 2 && !this.charge.maxCue) { this.charge.maxCue = true; this.sfxMaxChargeF(); }
         const cg = this.chargeGfx; cg.clear(); cg.setDepth(p.y + 95);
@@ -2828,12 +3165,15 @@ class FieldScene extends Phaser.Scene {
           const svx = a.x - px0, svy = a.y - py0;
           const tt = Math.max(0, Math.min(1, ((cx - px0) * svx + (cy - py0) * svy) / ((svx * svx + svy * svy) || 1)));
           if (Math.hypot(cx - (px0 + svx * tt), cy - (py0 + svy * tt)) < 30) {
-            this.performAttack(view, a.tier || 0);
+            // P1-4.9：命中事實＋發射座標＋實際飛行距離一併送 reducer 驗證結算
+            this.performAttack(view, a.tier || 0, a.skillId, { playerPos: { gx: a.fromGx, gy: a.fromGy }, shotDistPx: Math.round(a.dist) });
             a.dead = true; a.destroy(); hitDone = true; break;
           }
         }
         if (hitDone) continue;
-        if (a.dist > 430) { a.dead = true; this.tweens.add({ targets: a, alpha: 0, y: a.y + 14, duration: 150, onComplete: () => a.destroy() }); }
+        // P1-4.9：投射物存活距離讀「該技能自己」的 skills 表 rangePx（箭讀弓系條目、法彈讀 star_bolt，
+        // 與 reducer 驗證同源，不再寫死 430、法彈不讀 wind_shot 的值）
+        if (a.dist > ((((window.YY_TABLES.skills || {})[a.skillId] || {}).rangePx) || 430)) { a.dead = true; this.tweens.add({ targets: a, alpha: 0, y: a.y + 14, duration: 150, onComplete: () => a.destroy() }); }
       }
       for (const a of this.arrows) if (a.dead && a.glowImg) { a.glowImg.destroy(); a.glowImg = null; }
       this.arrows = this.arrows.filter(a => !a.dead);
@@ -3029,10 +3369,12 @@ function runAutotest(scene) {
         versionText: scene.versionText ? scene.versionText.text : null,
         pointersTotal: ptrTotal
       };
-      R.pass.profileUI = R.detail.profileUI.labelText === scene.profile.name
+      // P1-5：名牌改兩行（姓名＋職業名）——斷言改「首行＝姓名且含當前職業名」（規格變更、量測本意不變）
+      R.pass.profileUI = (R.detail.profileUI.labelText || '').split('\n')[0] === scene.profile.name
+        && (R.detail.profileUI.labelText || '').includes(jobNameOf())
         && (R.detail.profileUI.panelName || '').indexOf(scene.profile.name) === 0
         && R.detail.profileUI.ringExists && R.detail.profileUI.markerExists
-        && R.detail.profileUI.versionText === 'P1-4.8' && ptrTotal >= 3;
+        && R.detail.profileUI.versionText === 'P1-5' && ptrTotal >= 3;
       // ⑩ P1 創角姓名驗證（v1.1 文案）：長度/空白/符號三類
       {
         const V = window.__YY_VALIDATE_NAME;
