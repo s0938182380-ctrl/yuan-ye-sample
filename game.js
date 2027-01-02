@@ -1,4 +1,11 @@
-/* 《原野新章》P1-5（轉職包：Job 10 → 六個一轉，2027-01-02）：
+/* 《原野新章》P1-6（擴圖包：新章城 200×260／風鈴原野 320×320，2027-01-03）：
+ *  ①尺寸逼近 RO 原版比例（普隆德拉 312×392／野外 400×400 查證基準，聖元 23:47 裁決）；
+ *  ②座標單一出處：地圖範圍/出生/傳送/分區 rect/NPC 站位/巡邏/路牌/地標/散布參數全入
+ *    data/maps.js、怪物改獵場叢集入 data/monsters.js，本檔不寫死座標；
+ *  ③地面渲染改分塊烘焙（32×32 格一塊、CanvasTexture 池＋相機範圍指派），逐格圖磚
+ *    物件退役；散布植被/物件走相機範圍剔除、怪物 AI 逾 aiRadius 不啟用；
+ *  ④舊存檔遷移：玩家座標越界送回廣場出生點（系統訊息）、怪物佈局版本不符照叢集表重建。
+ * 《原野新章》P1-5（轉職包：Job 10 → 六個一轉，2027-01-02）：
  *  ①起始職業正名新芽旅人（novice、普攻 sprout_shot 數值同舊 wind_shot、無蓄力）；
  *  ②轉職流程：Job 10 後任務欄＋萊恩對話出現指引 → 教堂轉職官・賽門（站位讀
  *  maps 表教堂區相對錨點）→ 對話選六職業（各一句定位）→ 二次確認 → reducer
@@ -105,8 +112,8 @@
  */
 'use strict';
 
-const TILE_W = 64, TILE_H = 32, GRID_W = 48, GRID_H = 36;
-const WORLD_OX = 1180, WORLD_OY = 70;
+const TILE_W = 64, TILE_H = 32, GRID_W = 200, GRID_H = 260;
+const WORLD_OX = 8520, WORLD_OY = 70;
 function isoX(gx, gy) { return (gx - gy) * (TILE_W / 2) + WORLD_OX; }
 function isoY(gx, gy) { return (gx + gy) * (TILE_H / 2) + WORLD_OY; }
 // 世界座標→格子座標（v4 邊界判定用）：a=gx-gy、b=gx+gy 的逆解
@@ -116,6 +123,136 @@ function worldToGrid(x, y) {
 }
 // 玩家可行走格子範圍（菱形內縮 0.15 格，避免踩出磚面邊緣）
 const WALK_GX = [0.15, GRID_W - 1.15], WALK_GY = [0.15, GRID_H - 1.15];
+
+// ================= P1-6：分塊烘焙地面（大地圖渲染策略） =================
+// 200×260／320×320 若逐格建圖磚物件＝5.2 萬／10.2 萬個物件，必爆。
+// 改：地面（磚＋地被＋靜態烘焙物）以 16×16 格為一塊，畫進 CanvasTexture 池
+// （24 塊循環指派），只烘焙相機可見範圍＋邊距的塊；塊外不建任何物件。
+// 烘焙漸進式：每次 update 最多烘 1 塊（滾動時逐幀補齊），避免整批同步烘焙卡主執行緒
+// （headless 實測：整批烘焙曾讓頁面回應延遲數十秒，改漸進後消失）。
+// 動態物（建築/NPC/怪物/玩家）仍是一般物件，深度排序不變（地面塊恆 depth −1000）。
+const CHUNK_TILES = 16, CHUNK_PW = 1152, CHUNK_PH = 640;
+const __tintSrcCache = {};
+function tintedSrc(scene, key, tint) {
+  const src = scene.textures.get(key).getSourceImage();
+  if (!tint || tint === 0xFFFFFF) return src;
+  const ck = key + '@' + tint.toString(16);
+  if (__tintSrcCache[ck]) return __tintSrcCache[ck];
+  const cv = document.createElement('canvas'); cv.width = src.width; cv.height = src.height;
+  const cx2 = cv.getContext('2d');
+  cx2.drawImage(src, 0, 0);
+  cx2.globalCompositeOperation = 'multiply';
+  cx2.fillStyle = '#' + tint.toString(16).padStart(6, '0'); cx2.fillRect(0, 0, cv.width, cv.height);
+  cx2.globalCompositeOperation = 'destination-in'; // 還原透明遮罩（multiply 不污染透明區）
+  cx2.drawImage(src, 0, 0);
+  __tintSrcCache[ck] = cv; return cv;
+}
+function lcg(seed) { let s = seed % 2147483647; if (s <= 0) s += 2147483646; return () => (s = (s * 16807) % 2147483647) / 2147483647; }
+// cfg: { id, tilesW, tilesH, isoX, isoY, worldToGrid, tileFor(gx,gy)->{key,tint},
+//        specks:[{gx,gy,key,tint,scale}], baked:[{gx,gy,key,tint,w,h,offX,offY,foot}] }
+function makeChunkGround(scene, cfg) {
+  const CT = CHUNK_TILES;
+  const ccx = Math.ceil(cfg.tilesW / CT), ccy = Math.ceil(cfg.tilesH / CT);
+  const speckByChunk = new Map(), bakedByChunk = new Map();
+  const bucket = (map, gx, gy, item) => {
+    const k = Math.floor(gx / CT) + ',' + Math.floor(gy / CT);
+    if (!map.has(k)) map.set(k, []); map.get(k).push(item);
+  };
+  for (const sp of cfg.specks || []) bucket(speckByChunk, sp.gx, sp.gy, sp);
+  for (const b of cfg.baked || []) bucket(bakedByChunk, b.gx, b.gy, b);
+  const pool = [];
+  function makeEntry(i) {
+    const key = 'gchunk_' + cfg.id + '_' + i;
+    let ct = scene.textures.list[key];
+    if (!ct || typeof ct.getContext !== 'function') ct = scene.textures.createCanvas(key, CHUNK_PW, CHUNK_PH);
+    const img = scene.add.image(0, 0, key).setOrigin(0, 0).setDepth(-1000).setVisible(false);
+    return { ct, ctx: ct.getContext(), img, chunkKey: null, lastUsed: 0 };
+  }
+  function chunkGeom(cx, cy) {
+    const x0 = cx * CT, y0 = cy * CT, x1 = Math.min(x0 + CT, cfg.tilesW), y1 = Math.min(y0 + CT, cfg.tilesH);
+    const ox = cfg.isoX(x0, y1) - 56, oy = cfg.isoY(x0, y0) - 48;
+    return { x0, y0, x1, y1, ox, oy };
+  }
+  function renderChunk(entry, cx, cy) {
+    const g = chunkGeom(cx, cy), ctx = entry.ctx;
+    ctx.clearRect(0, 0, CHUNK_PW, CHUNK_PH);
+    for (let s = g.x0 + g.y0; s <= (g.x1 - 1) + (g.y1 - 1); s++) {
+      for (let gx = Math.max(g.x0, s - (g.y1 - 1)); gx < g.x1 && gx <= s - g.y0; gx++) {
+        const gy = s - gx; if (gy < g.y0 || gy >= g.y1) continue;
+        const t = cfg.tileFor(gx, gy);
+        ctx.drawImage(tintedSrc(scene, t.key, t.tint), cfg.isoX(gx, gy) - g.ox - 33, cfg.isoY(gx, gy) - g.oy - 16.5, 66, 33);
+      }
+    }
+    const drawItem = (it) => {
+      const src = tintedSrc(scene, it.key, it.tint);
+      const lx = cfg.isoX(it.gx, it.gy) - g.ox + (it.offX || 0), ly = cfg.isoY(it.gx, it.gy) - g.oy + (it.offY || 0);
+      if (it.foot) ctx.drawImage(src, lx - it.w / 2, ly - it.h, it.w, it.h);
+      else ctx.drawImage(src, lx - it.w / 2, ly - it.h / 2, it.w, it.h);
+    };
+    for (const sp of speckByChunk.get(cx + ',' + cy) || []) {
+      const src = tintedSrc(scene, sp.key, sp.tint);
+      const w = src.width * sp.scale, h = src.height * sp.scale;
+      ctx.drawImage(src, cfg.isoX(sp.gx, sp.gy) - g.ox - w / 2, cfg.isoY(sp.gx, sp.gy) - g.oy - h / 2, w, h);
+    }
+    const baked = (bakedByChunk.get(cx + ',' + cy) || []).slice().sort((a, b) => (a.gx + a.gy) - (b.gx + b.gy));
+    for (const b of baked) drawItem(b);
+    entry.ct.refresh();
+    entry.img.setPosition(g.ox, g.oy); entry.img.setVisible(true);
+    entry.chunkKey = cx + ',' + cy;
+  }
+  let lastRangeKey = '', tick = 0;
+  return {
+    pool,
+    update() {
+      const cam = scene.cameras.main, v = cam.worldView;
+      if (!v || !v.width) return;
+      let gxMin = 1e9, gxMax = -1e9, gyMin = 1e9, gyMax = -1e9;
+      for (const [px, py] of [[v.x, v.y], [v.right, v.y], [v.x, v.bottom], [v.right, v.bottom]]) {
+        const [gx, gy] = cfg.worldToGrid(px, py);
+        gxMin = Math.min(gxMin, gx); gxMax = Math.max(gxMax, gx);
+        gyMin = Math.min(gyMin, gy); gyMax = Math.max(gyMax, gy);
+      }
+      const M = 8;
+      const cx0 = Math.max(0, Math.floor((gxMin - M) / CT)), cx1 = Math.min(ccx - 1, Math.floor((gxMax + M) / CT));
+      const cy0 = Math.max(0, Math.floor((gyMin - M) / CT)), cy1 = Math.min(ccy - 1, Math.floor((gyMax + M) / CT));
+      const rangeKey = cx0 + ',' + cy0 + ',' + cx1 + ',' + cy1;
+      const needed = new Set();
+      for (let cx = cx0; cx <= cx1; cx++) for (let cy = cy0; cy <= cy1; cy++) needed.add(cx + ',' + cy);
+      const missing = [...needed].filter(k => !pool.some(e => e.chunkKey === k));
+      if (rangeKey === lastRangeKey && missing.length === 0) return;
+      lastRangeKey = rangeKey; tick++;
+      for (const e of pool) if (e.chunkKey && !needed.has(e.chunkKey)) { e.chunkKey = null; e.img.setVisible(false); }
+      // 漸進烘焙：每次 update 只烘 1 塊，其餘下幀續補（missing 會讓下次 update 不早退）
+      if (missing.length) {
+        const k = missing[0];
+        let e = pool.find(e => !e.chunkKey);
+        if (!e && pool.length < 24) { e = makeEntry(pool.length); pool.push(e); }
+        if (!e) { e = pool.reduce((a, b) => (a.lastUsed < b.lastUsed ? a : b)); }
+        e.lastUsed = tick;
+        const [cx, cy] = k.split(',').map(Number);
+        renderChunk(e, cx, cy);
+      }
+    }
+  };
+}
+// 散布物件相機剔除（植被/物件）：每 200px 相機位移重算一次可見旗標
+function makeCuller(scene, items, margin = 280) {
+  let lastKey = '';
+  return {
+    update(force) {
+      const v = scene.cameras.main.worldView;
+      if (!v || !v.width) return;
+      const key = Math.round(v.x / 200) + ',' + Math.round(v.y / 200);
+      if (!force && key === lastKey) return;
+      lastKey = key;
+      const x0 = v.x - margin, x1 = v.right + margin, y0 = v.y - margin, y1 = v.bottom + margin;
+      for (const it of items) {
+        const vis = it.x >= x0 && it.x <= x1 && it.y >= y0 && it.y <= y1;
+        for (const o of it.objs) if (o.visible !== vis) o.setVisible(vis);
+      }
+    }
+  };
+}
 
 const DIRS = ['S', 'SE', 'E', 'NE', 'N', 'NW', 'W', 'SW'];
 const DIR_VEC = {
@@ -179,6 +316,31 @@ const store = {
         else if (pl0.jobId === 'wind_archer') { pl0.jobId = 'novice'; pl0.jobChanged = false; }
         else pl0.jobChanged = false;
         this.dirty = true;
+      }
+      // P1-6 存檔遷移：擴圖後舊存檔座標/怪物佈局可能與新表不符——
+      // ①玩家座標越界（或非數值）→ 送回聽鈴廣場出生點＋設旗標（廣場端跳系統訊息）；
+      //   建築碰撞等「不可走格」由視圖層障礙推出處理、不在此判定。
+      // ②怪物實例集合與現行叢集表不一致（舊定點 15 隻版）→ 照叢集表重建
+      //   （怪物生死/HP 重置；玩家等級/經驗/物品/任務全不動）。
+      const TM = window.YY_TABLES && window.YY_TABLES.maps;
+      if (TM) {
+        const pos = this.state.player.pos;
+        const map = TM[pos.scene];
+        if (!map || !isFinite(pos.gx) || !isFinite(pos.gy)
+          || pos.gx < map.gx[0] || pos.gx > map.gx[1] || pos.gy < map.gy[0] || pos.gy > map.gy[1]) {
+          this.state.player.pos = { scene: 'plaza', gx: TM.plaza.spawn.gx, gy: TM.plaza.spawn.gy };
+          window.__YY_SAVE_MIGRATED = true;
+          this.dirty = true;
+        }
+        if (window.YY_STATE && window.YY_STATE.expandMonsters) {
+          const expected = window.YY_STATE.expandMonsters(this.state.rngState || 1);
+          const cur = this.state.monsters || {};
+          if (Object.keys(expected).length !== Object.keys(cur).length
+            || Object.keys(expected).some(k => !cur[k])) {
+            this.state.monsters = expected;
+            this.dirty = true;
+          }
+        }
       }
       return this.state;
     }
@@ -415,9 +577,24 @@ class PlazaScene extends Phaser.Scene {
       });
     }
     this.portalGracePending = true; // B1：入場寬限——第一個 update frame 起算 1.5 秒內不觸發任何傳送判定
-    // v4 修1：鏡頭 bounds 貼合世界菱形＋北側遠景帶（舊版四周各露 60–190px 虛空）
-    // P1-4：48×36 大地圖——bounds 照世界 bbox 推導（isoX 60..2684、isoY 70..1382，上下左右留邊）
-    this.cameras.main.setBounds(-100, -260, 2944, 1802);
+    // P1-6 存檔遷移訊息：舊座標越界被送回廣場 → 系統訊息講明（旗標由 store.boot 設定）
+    if (window.__YY_SAVE_MIGRATED) {
+      window.__YY_SAVE_MIGRATED = false;
+      this.time.delayedCall(600, () => {
+        if (this.dialogue) return;
+        this.startDialogue('系統', [
+          '新章城與風鈴原野擴建完成，舊的位置已經不在新地圖上了。',
+          '【系統】已把你安置回聽鈴廣場；等級、經驗、物品與任務進度都沒變。'
+        ], null, 'system');
+      });
+    }
+    // v4 修1：鏡頭 bounds 貼合世界菱形＋北側遠景帶
+    // P1-6：200×260——bounds 照世界 bbox 自四角推導（不再寫死數字）
+    {
+      const bx0 = isoX(0, GRID_H - 1) - 160, bx1 = isoX(GRID_W - 1, 0) + 160;
+      const by0 = isoY(0, 0) - 300, by1 = isoY(GRID_W - 1, GRID_H - 1) + 80;
+      this.cameras.main.setBounds(bx0, by0, bx1 - bx0, by1 - by0);
+    }
     this.cameras.main.startFollow(this.player, true, 0.12, 0.12);
     window.__G3 = { scene: this, testLog, store };
     window.__G2 = window.__G3;
@@ -482,53 +659,53 @@ class PlazaScene extends Phaser.Scene {
   }
 
   // ---------- 地面：AI 紋理菱形磚（石板廣場／十字土路／西側靶場土場／草地） ----------
-  // P1-4 五分區（48×36）：廣場（中央石板 19–29×13–23）／市集（東 31–41×12–22 土場）／
-  // 教堂（東北 33–45×2–11 石板）／靶場（西 3–12×20–29 土場）／住宅巷（南 16–30×26–34 草地＋土巷）；
-  // 中央大道（直 gx 23–24、橫 gy 17–18）串連五區，區外大道走土路、區內從其分區地板。
+  // P1-6 五分區（200×260，分區 rect 全讀 maps 表 zones）：廣場石板／教堂石板／
+  // 市集・靶場土場／住宅巷草地＋土巷；大道（直 gx 99–100、橫 gy 171–172）串連全城。
+  // 渲染改分塊烘焙（makeChunkGround）：磚＋地被＋蔭影全烘進塊紋理，不建逐格物件。
   buildGround() {
-    let seed = 12345;
-    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    this.groundTiles = [];
-    for (let gy = 0; gy < GRID_H; gy++) for (let gx = 0; gx < GRID_W; gx++) {
-      const inPlaza = gx >= 19 && gx <= 29 && gy >= 13 && gy <= 23;
-      const inChurch = gx >= 33 && gx <= 45 && gy >= 2 && gy <= 11;
-      const inMarket = gx >= 31 && gx <= 41 && gy >= 12 && gy <= 22;
-      const inRange = gx >= 3 && gx <= 12 && gy >= 20 && gy <= 29;
-      const inResi = gx >= 16 && gx <= 30 && gy >= 26 && gy <= 34;
-      const onAvenue = (gx === 23 || gx === 24) || (gy === 17 || gy === 18);
-      const onResiLane = inResi && (gy === 29 || gy === 30);
+    const M = window.YY_TABLES.maps.plaza, Z = M.zones;
+    const inRect = (r, gx, gy) => gx >= r.gx[0] && gx <= r.gx[1] && gy >= r.gy[0] && gy <= r.gy[1];
+    const tileFor = (gx, gy) => {
+      const onAvenue = (gx === 99 || gx === 100) || (gy === 171 || gy === 172);
+      const onResiLane = inRect(Z.residential.rect, gx, gy) && (gy === 217 || gy === 218);
       let tex;
-      if (inPlaza || inChurch) tex = 'tile_stone' + ((gx * 3 + gy * 7) % 2);
-      else if (inMarket || inRange || onResiLane) tex = 'tile_dirt' + ((gx + gy) % 2);
+      if (inRect(Z.plaza.rect, gx, gy) || inRect(Z.church.rect, gx, gy)) tex = 'tile_stone' + ((gx * 3 + gy * 7) % 2);
+      else if (inRect(Z.market.rect, gx, gy) || inRect(Z.range.rect, gx, gy) || onResiLane) tex = 'tile_dirt' + ((gx + gy) % 2);
       else if (onAvenue) tex = 'tile_dirt' + ((gx * 5 + gy) % 2);
       else tex = ((gx * 7 + gy * 13) % 6 === 0) ? 'tile_grass2' : 'tile_grass' + ((gx + gy) % 2);
-      const t = this.add.image(isoX(gx, gy), isoY(gx, gy), tex).setDisplaySize(66, 33);
-      t.setDepth(-1000 + gx + gy);
-      this.groundTiles.push({ gx, gy, tex });
-    }
-    // 細節層地被（不計中景上限）：草叢/石子/落葉/小花點，散布草地與土路格（P1-4：隨面積放大到 170）
-    const kinds = ['tuft', 'pebble', 'leaf', 'tuft', 'pebble'];
-    for (let i = 0; i < 170; i++) {
-      const gx = Math.floor(rnd() * GRID_W), gy = Math.floor(rnd() * GRID_H);
-      if (gx >= 19 && gx <= 29 && gy >= 13 && gy <= 23) continue; // 廣場石板不散
-      const x = isoX(gx, gy) + (rnd() - 0.5) * 40, y = isoY(gx, gy) + (rnd() - 0.5) * 18;
-      const d = this.add.image(x, y, kinds[i % kinds.length]).setDepth(-940 + gx + gy).setAlpha(0.9);
-      if (kinds[i % kinds.length] === 'leaf') d.setTint(0xF0D9A0);
-      d.setScale(0.8 + rnd() * 0.5);
-    }
-    // 樹/屋/教堂的藍紫蔭影貼地（模擬烤影氛圍；P1-4 照新佈置位置）
-    const shade = (gx, gy, w) => {
-      const s = this.add.image(isoX(gx, gy) + 18, isoY(gx, gy) + 10, 'shadepatch').setDepth(-930);
-      s.setDisplaySize(w, w * 0.31);
+      return { key: tex, tint: 0xFFFFFF };
     };
-    shade(21, 15, 240); shade(39, 4, 300); shade(20, 27, 180); shade(27, 31, 180); shade(35, 14, 220);
+    // 地被（烘焙）：種子 RNG 散布（參數讀 maps 表 scatter.specks），廣場石板區不散
+    const rnd = lcg(M.scatter.specks.seed);
+    const kinds = ['tuft', 'pebble', 'leaf', 'tuft', 'pebble'];
+    const specks = [];
+    for (let i = 0; i < M.scatter.specks.count; i++) {
+      const gx = Math.floor(rnd() * GRID_W), gy = Math.floor(rnd() * GRID_H);
+      if (inRect(Z.plaza.rect, gx, gy)) continue;
+      const kind = kinds[i % kinds.length];
+      specks.push({ gx: gx + rnd(), gy: gy + rnd(), key: kind, tint: kind === 'leaf' ? 0xF0D9A0 : 0xFFFFFF, scale: (0.8 + rnd() * 0.5) * 0.9 });
+    }
+    // 樹/屋/教堂的藍紫蔭影貼地（烘焙，位置對新佈置）
+    const baked = [
+      { gx: 98, gy: 166, key: 'shadepatch', tint: 0xFFFFFF, w: 240, h: 74, offX: 18, offY: 10 },
+      { gx: 160, gy: 18, key: 'shadepatch', tint: 0xFFFFFF, w: 300, h: 93, offX: 18, offY: 10 },
+      { gx: 138, gy: 208, key: 'shadepatch', tint: 0xFFFFFF, w: 180, h: 56, offX: 18, offY: 10 },
+      { gx: 160, gy: 224, key: 'shadepatch', tint: 0xFFFFFF, w: 180, h: 56, offX: 18, offY: 10 },
+      { gx: 156, gy: 130, key: 'shadepatch', tint: 0xFFFFFF, w: 220, h: 68, offX: 18, offY: 10 }
+    ];
+    this.groundLayer = makeChunkGround(this, {
+      id: 'plaza', tilesW: GRID_W, tilesH: GRID_H,
+      isoX, isoY, worldToGrid, tileFor, specks, baked
+    });
+    this.groundLayer.update();
     this.buildRings();
   }
 
   // ---------- 廣場圓環地紋（v3 洞3）：噴泉為心的同心圓磚紋＋十字指向菱紋 ----------
   buildRings() {
     const g = this.add.graphics().setDepth(-905);
-    const cx = isoX(24, 18), cy = isoY(24, 18) + 14;
+    const F = window.YY_TABLES.maps.plaza.landmarks.fountain; // P1-6：圓環中心讀地標表
+    const cx = isoX(F.gx, F.gy), cy = isoY(F.gx, F.gy) + 14;
     // 同心圓環（等距投影：高 = 寬 × 0.5）
     for (const [rx, wdt, col, al] of [[168, 13, 0xC4B294, 0.55], [248, 9, 0xC4B294, 0.45], [322, 13, 0xB9A888, 0.40]]) {
       g.lineStyle(wdt, col, al); g.strokeEllipse(cx, cy, rx * 2, rx);
@@ -540,18 +717,22 @@ class PlazaScene extends Phaser.Scene {
       const a = i * Math.PI / 4, dx = Math.cos(a) * 248, dy = Math.sin(a) * 124;
       g.fillPoints([{ x: cx + dx, y: cy + dy - 9 }, { x: cx + dx + 11, y: cy + dy }, { x: cx + dx, y: cy + dy + 9 }, { x: cx + dx - 11, y: cy + dy }], true);
     }
-    // 十字路徑指向菱紋（往四個出口方向；P1-4 中心改 (24,18)）
+    // 十字路徑指向菱紋（往四個出口方向；P1-6 中心隨噴泉地標 (100,172)，相對偏移沿舊版）
     g.fillStyle(0xC4B294, 0.5);
-    for (const [gx, gy] of [[25, 15.3], [25, 21.8], [21.8, 18.5], [28.3, 18.5]]) {
+    for (const [gx, gy] of [[F.gx + 1, F.gy - 2.7], [F.gx + 1, F.gy + 3.8], [F.gx - 2.2, F.gy + 0.5], [F.gx + 4.3, F.gy + 0.5]]) {
       const x = isoX(gx, gy), y = isoY(gx, gy);
       g.fillPoints([{ x, y: y - 10 }, { x: x + 13, y }, { x, y: y + 10 }, { x: x - 13, y }], true);
     }
   }
 
   buildBackdrop() {
-    // P1-4：北角 (24,0) 在 iso (1180,70)；遠景帶改兩幅並排覆蓋北側兩邊
-    for (const bx of [500, 1860]) {
-      const bg = this.add.image(bx, 104, 'backdrop_far').setOrigin(0.5, 1).setDepth(-2500);
+    // P1-6：遠景帶沿北側兩邊（gy≈0 邊與 gx≈0 邊）鋪排，覆蓋大地圖北緣
+    for (let gx = 8; gx < GRID_W; gx += 38) {
+      const bg = this.add.image(isoX(gx, -2), isoY(gx, -2) + 30, 'backdrop_far').setOrigin(0.5, 1).setDepth(-2500);
+      bg.setDisplaySize(1500, 265);
+    }
+    for (let gy = 30; gy < GRID_H; gy += 46) {
+      const bg = this.add.image(isoX(-2, gy), isoY(-2, gy) + 30, 'backdrop_far').setOrigin(0.5, 1).setDepth(-2500);
       bg.setDisplaySize(1500, 265);
     }
   }
@@ -569,36 +750,35 @@ class PlazaScene extends Phaser.Scene {
       o.gridPos = [gx, gy];
       return o;
     };
-    // P1-4 五分區佈置（48×36）：核心配額概念沿用——廣場區中景件集中，其餘分區各自成景。
-    // 廣場區（19–29×13–23）：噴泉（中心）＋大樹＋路燈×2＋花圃＋木箱
-    this.fountain = place(24, 18, 'fountain', 232, { r: 62 });
-    this.tree = place(21, 15, 'tree', 228, { r: 20 });
-    place(20.5, 21.5, 'prop_lamp', 52, { r: 8 });
-    place(27.5, 21.5, 'prop_lamp', 52, { r: 8 });
-    place(22, 22.5, 'prop_flowers', 96);
-    place(28.5, 15, 'prop_crates', 82, { r: 28 });
-    // 教堂區（東北）：教堂鐘樓（地標）＋箭塔改置靶場北緣與之呼應
-    this.church = place(39, 5, 'church', 300, { r: 95 });
-    this.tower = place(6, 19, 'tower', 138, { r: 40 });
-    // 市集區（東）：三攤齊聚——紅白棚原攤＋藍白棚藥水攤＋黃棚水果攤（v3 洞2 的攤位陣容搬進市集區）
-    this.stall = place(34, 15, 'stall', 216, { r: 44 });
-    this.stallBlue = place(37.5, 19, 'stall_blue', 200, { r: 40 });
-    this.stallYellow = place(38.5, 13.5, 'stall_yellow', 196, { r: 40 });
+    // P1-6 五分區佈置（200×260，座標對 maps 表 zones rect）：核心配額概念沿用——
+    // 廣場區中景件集中，其餘分區各自成景，街區外以種子散布樹填綠帶（街區感）。
+    // 廣場區：噴泉（地標表）＋大樹＋路燈×2＋花圃＋木箱
+    const FTN = window.YY_TABLES.maps.plaza.landmarks.fountain;
+    this.fountain = place(FTN.gx, FTN.gy, 'fountain', 232, { r: 62 });
+    this.tree = place(94, 163, 'tree', 228, { r: 20 });
+    place(95.5, 180.5, 'prop_lamp', 52, { r: 8 });
+    place(104.5, 180.5, 'prop_lamp', 52, { r: 8 });
+    place(97, 181.5, 'prop_flowers', 96);
+    place(105, 166, 'prop_crates', 82, { r: 28 });
+    // 教堂區（北端）：教堂鐘樓（地標）；箭塔置靶場北緣與之呼應
+    this.church = place(162, 26, 'church', 300, { r: 95 });
+    this.tower = place(20, 102, 'tower', 138, { r: 40 });
+    // 市集區（東・鑄鐘匠巷）：三攤齊聚——紅白棚原攤＋藍白棚藥水攤＋黃棚水果攤
+    this.stall = place(152, 134, 'stall', 216, { r: 44 });
+    this.stallBlue = place(160, 146, 'stall_blue', 200, { r: 40 });
+    this.stallYellow = place(148, 148, 'stall_yellow', 196, { r: 40 });
     this.stallCount = 3;
-    // 住宅巷（南）：民房×2＋圍籬＋花圃（小葵的花圃邊）
-    this.house = place(20, 28, 'house', 252, { r: 80 });
-    // P1-4.7：東側民房改為「晚風客棧」實體——門口招牌＋門前燈籠（燈柱代燈籠），
-    // 門前子區套用定版名（plazaZoneAt 的 inn 區）。碰撞半徑略收（68→56），
-    // 讓玩家能站到客棧門前讀到區名（原半徑會把人推到住宅巷南緣外）。
-    this.inn = place(27.5, 32, 'house', 216, { r: 56 });
+    // 住宅巷（東南）：民房＋晚風客棧（P1-4.7 實體化沿用：門口招牌＋門前燈籠＋門前子區，
+    // 碰撞半徑收 56 讓玩家能站到門前讀到區名）
+    this.house = place(140, 214, 'house', 252, { r: 80 });
+    this.inn = place(162, 231, 'house', 216, { r: 56 });
     this.makeBoard(this.inn.x - 6, this.inn.y - 128, window.YY_TABLES.maps.plaza.zones.inn.name, this.inn.y + 6, 15);
-    place(25.9, 32.7, 'prop_lamp', 46);
-    // P1-4.7：南門哨站標牌（南門傳送點東側）——木牌＋「南門哨站」招牌字，
-    // 傳送點周邊子區套用定版名（plazaZoneAt 的 gate 區）
-    place(26.4, 33.9, 'prop_sign', 58, { r: 8 });
-    this.makeBoard(isoX(26.4, 33.9), isoY(26.4, 33.9) - 52, window.YY_TABLES.maps.plaza.zones.gate.name, isoY(26.4, 33.9) + 6, 12);
+    place(160.4, 231.7, 'prop_lamp', 46);
+    // P1-4.7：南門哨站標牌（南門傳送點東側）——木牌＋「南門哨站」招牌字
+    place(108, 252, 'prop_sign', 58, { r: 8 });
+    this.makeBoard(isoX(108, 252), isoY(108, 252) - 52, window.YY_TABLES.maps.plaza.zones.gate.name, isoY(108, 252) + 6, 12);
     // 靶場（西側土場）：獨立箭靶＝可射擊目標
-    this.targetStand = place(5, 25, 'target', 122, { r: 16 });
+    this.targetStand = place(20, 131, 'target', 122, { r: 16 });
     // 靶心座標經像素連通域分析校正（target 靶盤中心 ≈ 圖面 (0.46, 0.325)；stall 靶盤 ≈ (0.737, 0.527)）
     this.targetCenter = {
       x: this.targetStand.x - 5,
@@ -609,14 +789,35 @@ class PlazaScene extends Phaser.Scene {
       x: this.stall.x + 0.237 * 216,
       y: this.stall.y - (1 - 0.527) * (216 * this.stall.height / this.stall.width)
     };
-    // 細節層（不計中景上限）：圍籬/灌木/告示牌/花圃點景（P1-4 照五分區散佈）
-    place(17.5, 33.5, 'prop_fence', 108); place(19.7, 33.5, 'prop_fence', 108);
-    place(31, 24.5, 'prop_bush', 80); place(15, 17, 'prop_bush', 72); place(42, 17, 'prop_bush', 84);
-    place(13, 24, 'prop_bush', 76); place(36, 8, 'prop_bush', 78);
-    place(25.2, 33.2, 'prop_sign', 62);
-    place(21, 30.5, 'prop_flowers', 84); place(33, 24, 'prop_flowers', 88); place(24.5, 13.8, 'prop_flowers', 80);
-    place(40, 20.5, 'prop_crates', 74, { r: 26 });
-    place(30.8, 27.5, 'prop_lamp', 52, { r: 8 }); place(23.5, 8, 'prop_lamp', 52, { r: 8 });
+    // 細節層（不計中景上限）：圍籬/灌木/告示牌/花圃點景（P1-6 照五分區散佈）
+    place(132, 238, 'prop_fence', 108); place(134.2, 238, 'prop_fence', 108);
+    place(130, 190, 'prop_bush', 80); place(88, 140, 'prop_bush', 72); place(170, 100, 'prop_bush', 84);
+    place(60, 180, 'prop_bush', 76); place(150, 250, 'prop_bush', 78);
+    place(123, 198, 'prop_sign', 62);
+    place(146, 222, 'prop_flowers', 84); place(155, 120, 'prop_flowers', 88); place(100, 186, 'prop_flowers', 80);
+    place(168, 158, 'prop_crates', 74, { r: 26 });
+    place(143, 60, 'prop_lamp', 52, { r: 8 }); place(100, 120, 'prop_lamp', 52, { r: 8 });
+    place(76, 171, 'prop_lamp', 52, { r: 8 }); place(124, 171, 'prop_lamp', 52, { r: 8 });
+    // 散布樹（種子 RNG、參數讀 maps 表 scatter.trees）：街區外的綠帶填景，
+    // 避開五分區 rect（外擴 2 格）／大道／南門通道；物件走相機範圍剔除。
+    {
+      const M = window.YY_TABLES.maps.plaza, Z = M.zones;
+      const rnd = lcg(M.scatter.trees.seed);
+      const inR = (r, gx, gy) => gx >= r.gx[0] - 2 && gx <= r.gx[1] + 2 && gy >= r.gy[0] - 2 && gy <= r.gy[1] + 2;
+      const items = []; let n = 0, guard = 0;
+      while (n < M.scatter.trees.count && guard++ < 800) {
+        const gx = 4 + rnd() * (GRID_W - 8), gy = 4 + rnd() * (GRID_H - 8);
+        if (Object.values(Z).some(z => z.rect && inR(z.rect, gx, gy))) continue;
+        if (Math.abs(gx - 100) < 3 || Math.abs(gy - 171.5) < 3) continue; // 大道
+        if (gy > 240 && Math.abs(gx - 100) < 12) continue; // 南門通道
+        const o = place(gx, gy, 'tree', 190 + Math.floor(rnd() * 40), { r: 20 });
+        const sh = this.children.list[this.children.list.length - 2];
+        items.push({ objs: [o, sh], x: o.x, y: o.y });
+        n++;
+      }
+      this.plazaCuller = makeCuller(this, items);
+      this.plazaCuller.update(true);
+    }
     // 噴泉水紋漣漪（氛圍動態）
     this.ripples = [];
     for (let i = 0; i < 2; i++) {
@@ -657,9 +858,11 @@ class PlazaScene extends Phaser.Scene {
       this.npcs.push(npc);
       return npc;
     };
-    // P1-4 五分區重佈（9 名不變）：萊恩回西側靶場、治癒師與衛兵守教堂、小葵在住宅巷花圃邊
-    this.npcKnight = mk(6, 21, 'npc_knight', 98, '見習騎士・萊恩', { r: 13, id: 'knight' });
-    this.npcHealer = mk(37, 11.5, 'npc_healer', 98, '治癒師・莉莉亞', { r: 13, id: 'healer' });
+    // P1-6 五分區重佈（9 名不變）：站位全讀 maps 表 npcs（座標單一出處）——
+    // 萊恩在西側靶場、治癒師與衛兵守教堂、小葵在住宅巷花圃邊
+    const NP = window.YY_TABLES.maps.plaza.npcs;
+    this.npcKnight = mk(NP.knight.gx, NP.knight.gy, 'npc_knight', 98, '見習騎士・萊恩', { r: 13, id: 'knight' });
+    this.npcHealer = mk(NP.healer.gx, NP.healer.gy, 'npc_healer', 98, '治癒師・莉莉亞', { r: 13, id: 'healer' });
     // P1-5：轉職官・賽門（教堂區）——站位只讀 maps 表：教堂區 rect 左上角＋officerSpot 相對偏移
     // （座標不寫死本檔，擴圖重排只改資料表；npc_knight 套圖＋冷藍染色與萊恩/羅安區隔，專屬圖為美術債）
     {
@@ -667,12 +870,12 @@ class PlazaScene extends Phaser.Scene {
       const sgx = cz.rect.gx[0] + cz.officerSpot.dx, sgy = cz.rect.gy[0] + cz.officerSpot.dy;
       this.npcJobchanger = mk(sgx, sgy, 'npc_knight', 100, '轉職官・賽門', { r: 13, tint: 0xC9D6FF, id: 'jobchanger' });
     }
-    mk(8.5, 23, 'char_sit', 84, '休息中的弓手', { id: 'sitting_archer' });
+    mk(NP.sitting_archer.gx, NP.sitting_archer.gy, 'char_sit', 84, '休息中的弓手', { id: 'sitting_archer' });
     // 市集商人／教堂衛兵／賣花女孩／廣場旅人
-    mk(35.5, 17.5, 'npc_merchant', 96, '商人・柯琳', { r: 13, flip: true, id: 'merchant' });
-    mk(35.8, 9.5, 'npc_guard', 100, '衛兵・巴頓', { r: 13, id: 'guard' });
-    mk(22.8, 29.8, 'npc_flower', 88, '賣花女孩・小葵', { r: 11, id: 'flower' });
-    mk(26.5, 20.5, 'npc_knight', 98, '旅人・羅安', { r: 13, flip: true, tint: 0xFFE6C4, id: 'traveler' });
+    mk(NP.merchant.gx, NP.merchant.gy, 'npc_merchant', 96, '商人・柯琳', { r: 13, flip: true, id: 'merchant' });
+    mk(NP.guard.gx, NP.guard.gy, 'npc_guard', 100, '衛兵・巴頓', { r: 13, id: 'guard' });
+    mk(NP.flower.gx, NP.flower.gy, 'npc_flower', 88, '賣花女孩・小葵', { r: 11, id: 'flower' });
+    mk(NP.traveler.gx, NP.traveler.gy, 'npc_knight', 98, '旅人・羅安', { r: 13, flip: true, tint: 0xFFE6C4, id: 'traveler' });
     // 走動 NPC：巡邏衛兵（橫大道東西巡邏）＋村民（住宅巷土巷往返）
     const mkWalker = (tex, dispH, name, gx0, gy, gx1, speed, tint, id) => {
       const x0 = isoX(gx0, gy), x1 = isoX(gx1, gy), y = isoY(gx0, gy) + 14;
@@ -694,8 +897,10 @@ class PlazaScene extends Phaser.Scene {
       this.walkers.push(w);
       return w;
     };
-    mkWalker('npc_guard', 100, '巡邏衛兵・歐文', 14, 15.5, 31, 52, null, 'patrol');
-    mkWalker('npc_merchant', 96, '村民・梅伊', 17.5, 29.5, 30, 46, 0xFFD9E8, 'villager');
+    // P1-6：巡邏路徑點讀 maps 表 walkers
+    const WK = window.YY_TABLES.maps.plaza.walkers;
+    mkWalker('npc_guard', 100, '巡邏衛兵・歐文', WK.patrol.gx0, WK.patrol.gy, WK.patrol.gx1, WK.patrol.speed, null, 'patrol');
+    mkWalker('npc_merchant', 96, '村民・梅伊', WK.villager.gx0, WK.villager.gy, WK.villager.gx1, WK.villager.speed, 0xFFD9E8, 'villager');
     // 治癒師法杖微光
     this.time.addEvent({
       delay: 2600, loop: true, callback: () => {
@@ -759,7 +964,7 @@ class PlazaScene extends Phaser.Scene {
 
   // ---------- 絨團兔（容器＋圖，跳躍移動） ----------
   buildBunny() {
-    const bx = isoX(26, 20.5), by = isoY(26, 20.5);
+    const bx = isoX(106, 177), by = isoY(106, 177); // P1-6：廣場東南側（噴泉旁）
     this.bunnyShadow = this.add.image(bx, by - 2, 'softshadow').setDisplaySize(58, 12);
     const spr = this.add.image(0, 0, 'bunny').setOrigin(0.5, 1);
     spr.setScale(88 / spr.width);
@@ -985,7 +1190,7 @@ class PlazaScene extends Phaser.Scene {
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
     // v4 修4：畫面內版本號常駐（吉兒要求防混版）；P1-3 附修2：改 P1-3＋加深色底——原白字在廣場淺色背景上看不見
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-5', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-6', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildTouchControls(ui);
     // P1-4.7：城市地圖鈕（右側功能區、任務窗下方；手機可點，桌機另有 M 鍵）。
@@ -1060,9 +1265,10 @@ class PlazaScene extends Phaser.Scene {
 
   // ---------- P1：出口傳送點＋風鈴柱（任務觸發點） ----------
   buildQuestProps() {
-    // 出口傳送點：南門 (24, 34.5)——大道南端、住宅巷以南（P1-4；舊版在小廣場南緣）
-    const px = isoX(24, 34.5), py = isoY(24, 34.5);
-    this.portalPos = { gx: 24, gy: 34.5, x: px, y: py };
+    // 出口傳送點：南門——位置讀 maps 表 plaza.portal（P1-6：(100, 255.5) 大道南端）
+    const PP = window.YY_TABLES.maps.plaza.portal;
+    const px = isoX(PP.gx, PP.gy), py = isoY(PP.gx, PP.gy);
+    this.portalPos = { gx: PP.gx, gy: PP.gy, x: px, y: py };
     const pg = this.add.graphics().setDepth(py + 2);
     pg.lineStyle(3, 0x7FD4FF, 0.95); pg.strokeEllipse(px, py, 92, 42);
     pg.lineStyle(1.5, 0xBFEAFF, 0.8); pg.strokeEllipse(px, py, 64, 28);
@@ -1114,14 +1320,15 @@ class PlazaScene extends Phaser.Scene {
   // 分區判定（格子座標 → zones 表條目）：子區（哨站/客棧門前）優先於所屬大區；
   // 大道與未分區地帶一律歸聽鈴廣場（市中心）。小地圖標題與城市地圖共用本函數。
   plazaZoneAt(gx, gy) {
+    // P1-6：全區 rect 讀 maps 表 zones（座標單一出處）；子區（哨站/客棧門前）優先於大區
     const Z = window.YY_TABLES.maps.plaza.zones;
-    if (gx >= 21.5 && gx <= 26.5 && gy >= 33.2) return Z.gate;          // 南門哨站（傳送點周邊）
-    if (gx >= 25.2 && gx <= 29.8 && gy >= 32.6 && gy <= 34.85) return Z.inn; // 晚風客棧門前
-    const cr = Z.church.rect; // P1-5：教堂區矩形改讀 maps 表（與轉職官錨點同源）
-    if (cr && gx >= cr.gx[0] && gx <= cr.gx[1] && gy >= cr.gy[0] && gy <= cr.gy[1]) return Z.church;
-    if (gx >= 31 && gx <= 41 && gy >= 12 && gy <= 22) return Z.market;
-    if (gx >= 3 && gx <= 12 && gy >= 20 && gy <= 29) return Z.range;
-    if (gx >= 16 && gx <= 30 && gy >= 26 && gy <= 34) return Z.residential;
+    const inR = (z) => { const r = z && z.rect; return r && gx >= r.gx[0] && gx <= r.gx[1] && gy >= r.gy[0] && gy <= r.gy[1]; };
+    if (inR(Z.gate)) return Z.gate;          // 南門哨站（傳送點周邊）
+    if (inR(Z.inn)) return Z.inn;            // 晚風客棧門前
+    if (inR(Z.church)) return Z.church;
+    if (inR(Z.market)) return Z.market;
+    if (inR(Z.range)) return Z.range;
+    if (inR(Z.residential)) return Z.residential;
     return Z.plaza;
   }
   updateZoneTitle() {
@@ -1137,14 +1344,11 @@ class PlazaScene extends Phaser.Scene {
   // 路牌：廣場四向出口＋往南門大道旁各一面（prop_sign 木牌），走近（切比雪夫 <2.2 格）
   // 顯示「往 ○○」浮標（與 NPC「！」同款式，不開對話、不攔操作）
   buildSignposts() {
+    // P1-6：路牌清單讀 maps 表 signposts（各分區入口至少 1 面）
     const Z = window.YY_TABLES.maps.plaza.zones;
-    const defs = [
-      { gx: 18.3, gy: 16.4, zone: Z.range, label: '往 ' + Z.range.name },
-      { gx: 29.7, gy: 16.4, zone: Z.market, label: '往 ' + Z.market.name },
-      { gx: 30.4, gy: 12.0, zone: Z.church, label: '往 ' + Z.church.name },
-      { gx: 25.7, gy: 24.7, zone: Z.residential, label: '往 ' + Z.residential.name },
-      { gx: 25.7, gy: 30.6, zone: Z.gate, label: '往 ' + Z.gate.name }
-    ];
+    const defs = (window.YY_TABLES.maps.plaza.signposts || []).map(d0 => ({
+      gx: d0.gx, gy: d0.gy, zone: Z[d0.zone], label: '往 ' + Z[d0.zone].name
+    }));
     this.signposts = [];
     for (const d of defs) {
       const x = isoX(d.gx, d.gy), y = isoY(d.gx, d.gy) + 14;
@@ -1189,21 +1393,22 @@ class PlazaScene extends Phaser.Scene {
     panel.fillStyle(0xFFF9EE, 0.97); panel.fillRoundedRect(PX, PY, PW, PH, 14);
     panel.lineStyle(2.5, 0xB08968, 1); panel.strokeRoundedRect(PX, PY, PW, PH, 14);
     panel.fillStyle(0xBFE3A8, 1); panel.fillRoundedRect(PX + 14, PY + 52, PW - 28, PH - 96, 10); // 草地底
-    // 格子 → 示意圖座標（等角投影縮放，與世界同向）
-    const proj = (gx, gy) => [W / 2 + (gx - gy - 6) * 7.0, PY + 66 + (gx + gy) * 3.5];
+    // 格子 → 示意圖座標（等角投影縮放，與世界同向；P1-6 新版式 200×260）
+    const proj = (gx, gy) => [W / 2 + (gx - gy) * 1.42, PY + 58 + (gx + gy) * 0.71];
     const poly = (gx0, gy0, gx1, gy1, color, alpha) => {
       const pts = [proj(gx0, gy0), proj(gx1, gy0), proj(gx1, gy1), proj(gx0, gy1)]
         .map(([x, y]) => ({ x, y }));
       panel.fillStyle(color, alpha); panel.fillPoints(pts, true);
       panel.lineStyle(1.5, 0x8A7A6A, 0.65); panel.strokePoints(pts, true);
     };
-    poly(16, 26, 30, 34, 0xA8D89A, 0.9);   // 住宅巷（草）
-    poly(3, 20, 12, 29, 0xDCC9A3, 0.95);   // 靶場（土）
-    poly(31, 12, 41, 22, 0xDCC9A3, 0.95);  // 市集（土）
-    poly(19, 13, 29, 23, 0xE9E2CE, 1);     // 廣場（石板）
-    poly(33, 2, 45, 11, 0xE9E2CE, 1);      // 教堂（石板）
-    poly(25.2, 32.6, 29.8, 34.85, 0xC49A6C, 0.9); // 客棧門前子區
     const Z = window.YY_TABLES.maps.plaza.zones;
+    const zpoly = (z, color, alpha) => poly(z.rect.gx[0], z.rect.gy[0], z.rect.gx[1], z.rect.gy[1], color, alpha);
+    zpoly(Z.residential, 0xA8D89A, 0.9);   // 住宅巷（草）
+    zpoly(Z.range, 0xDCC9A3, 0.95);        // 靶場（土）
+    zpoly(Z.market, 0xDCC9A3, 0.95);       // 市集（土）
+    zpoly(Z.plaza, 0xE9E2CE, 1);           // 廣場（石板）
+    zpoly(Z.church, 0xE9E2CE, 1);          // 教堂（石板）
+    zpoly(Z.inn, 0xC49A6C, 0.9);           // 客棧門前子區
     const label = (gx, gy, str, size = 13, dx = 0, dy = 0) => {
       const [x, y] = proj(gx, gy);
       const t = this.add.text(x + dx, y + dy, str, {
@@ -1216,16 +1421,17 @@ class PlazaScene extends Phaser.Scene {
       fontFamily: 'sans-serif', fontSize: '19px', fontStyle: 'bold', color: '#5A4A5A'
     }).setOrigin(0.5);
     c.add([dim, panel, title]);
-    label(24, 18, Z.plaza.name, 14);
-    label(7.5, 24.5, Z.range.name);
-    label(36, 17, Z.market.name, 14);
-    label(39, 6.5, Z.church.name, 14);
+    const zc = (z) => [(z.rect.gx[0] + z.rect.gx[1]) / 2, (z.rect.gy[0] + z.rect.gy[1]) / 2];
+    label(...zc(Z.plaza), Z.plaza.name, 14);
+    label(...zc(Z.range), Z.range.name);
+    label(...zc(Z.market), Z.market.name, 14);
+    label(...zc(Z.church), Z.church.name, 14);
     // 南側三區在等角投影下沿同一對角線擠在一起，標籤加像素偏移分開（西/東/南）
-    label(20.5, 30.5, Z.residential.name, 13, -102, -8);
-    label(27.5, 31.3, Z.inn.name, 13, 86, -16);
-    label(22.6, 33.4, Z.gate.name, 12, -88, 20);
-    // 南門出口（傳送點）標示
-    const [gxp, gyp] = proj(24, 34.5);
+    label(...zc(Z.residential), Z.residential.name, 13, -64, 6);
+    label(...zc(Z.inn), Z.inn.name, 13, 62, -10);
+    label(...zc(Z.gate), Z.gate.name, 12, -40, 26);
+    // 南門出口（傳送點）標示（位置讀 maps 表 portal）
+    const [gxp, gyp] = proj(window.YY_TABLES.maps.plaza.portal.gx, window.YY_TABLES.maps.plaza.portal.gy);
     const gateDot = this.add.circle(gxp, gyp, 6, 0x7FD4FF, 1).setStrokeStyle(2, 0x2E6E9E);
     const gateTxt = this.add.text(gxp + 34, gyp + 14, '南門 → ' + window.YY_TABLES.maps.windbell_field.name, {
       fontFamily: 'sans-serif', fontSize: '11px', fontStyle: 'bold', color: '#2E6E9E'
@@ -1561,10 +1767,14 @@ class PlazaScene extends Phaser.Scene {
       m.fillStyle(color, 0.95);
       m.fillRect(mx(isoX(gx0, gy1)), my(isoY(gx0, gy0)), mx(isoX(gx1, gy0)) - mx(isoX(gx0, gy1)), my(isoY(gx1, gy1)) - my(isoY(gx0, gy0)));
     };
-    zoneRect(19, 13, 29, 23, 0xE9E2CE); // 廣場（石板）
-    zoneRect(31, 12, 41, 22, 0xDCC9A3); // 市集（土場）
-    zoneRect(33, 2, 45, 11, 0xE9E2CE);  // 教堂（石板）
-    zoneRect(3, 20, 12, 29, 0xDCC9A3);  // 靶場（土場）
+    // P1-6：分區矩形讀 maps 表 zones（住宅巷色塊一併補上）
+    const ZZ = window.YY_TABLES.maps.plaza.zones;
+    const zr = (z, color) => zoneRect(z.rect.gx[0], z.rect.gy[0], z.rect.gx[1], z.rect.gy[1], color);
+    zr(ZZ.plaza, 0xE9E2CE); // 廣場（石板）
+    zr(ZZ.market, 0xDCC9A3); // 市集（土場）
+    zr(ZZ.church, 0xE9E2CE);  // 教堂（石板）
+    zr(ZZ.range, 0xDCC9A3);  // 靶場（土場）
+    zr(ZZ.residential, 0xA8D89A); // 住宅巷（草）
     m.fillStyle(0x8FC48A, 1); m.fillCircle(mx(this.tree.x), my(this.tree.y), 3.5); m.fillCircle(mx(this.fountain.x), my(this.fountain.y), 3);
     m.fillStyle(0xD5A49C, 1); m.fillRect(mx(this.house.x) - 4, my(this.house.y) - 3, 8, 6); m.fillCircle(mx(this.targetCenter.x), my(this.targetCenter.y), 3);
     m.fillStyle(0xC9A86A, 1); m.fillRect(mx(this.church.x) - 4, my(this.church.y) - 3, 8, 6);
@@ -1881,7 +2091,7 @@ class PlazaScene extends Phaser.Scene {
         this.tweens.add({ targets: b, rotation: Math.PI / 2, duration: 220 });
         this.time.delayedCall(4000, () => {
           b.dead = false; b.hp = b.maxHp; b.setRotation(0); b.sprite.setAlpha(1);
-          b.setPosition(isoX(26, 20.5), isoY(26, 20.5));
+          b.setPosition(isoX(106, 177), isoY(106, 177));
         });
       }
     }
@@ -1889,6 +2099,9 @@ class PlazaScene extends Phaser.Scene {
 
   update(time, delta) {
     if (!this.player || !this.keys) return; // SRC 測試模式非同步載入期間的守衛
+    // P1-6：分塊地面與散布物件剔除隨相機更新（內部有範圍鍵節流、無變化即返回）
+    if (this.groundLayer) this.groundLayer.update();
+    if (this.plazaCuller) this.plazaCuller.update();
     // B1：入場寬限在第一個 update frame 落定（以 update 的 time 為準，1.5 秒內傳送判定不觸發）
     if (this.portalGracePending) { this.portalGracePending = false; this.transitionCd = Math.max(this.transitionCd || 0, time + 1500); }
     // B2：建置期延後的首次 refreshStatusUI 在此補跑（Text frame 已就緒）
@@ -2001,7 +2214,7 @@ class PlazaScene extends Phaser.Scene {
         b.wanderT -= delta;
         if (b.wanderT <= 0) {
           b.wanderT = 1400 + Math.random() * 1800;
-          const gx = 24 + Math.random() * 4, gy = 19.5 + Math.random() * 3;
+          const gx = 103 + Math.random() * 5, gy = 175 + Math.random() * 3.5;
           b.tx = isoX(gx, gy); b.ty = isoY(gx, gy);
         }
         const dx = b.tx - b.x, dy = b.ty - b.y, d = Math.hypot(dx, dy);
@@ -2131,7 +2344,7 @@ class PlazaScene extends Phaser.Scene {
 }
 
 // ================= P1：風鈴原野場景（打怪/雙軌經驗/reducer 結算） =================
-const FIELD_W = 56, FIELD_H = 42, FIELD_OX = 1372, FIELD_OY = 56;
+const FIELD_W = 320, FIELD_H = 320, FIELD_OX = 10440, FIELD_OY = 56;
 class FieldScene extends Phaser.Scene {
   constructor() { super('field'); }
 
@@ -2167,8 +2380,12 @@ class FieldScene extends Phaser.Scene {
     this.buildFieldMonsters();
     this.buildFieldUI();
     this.bindFieldInput();
-    // P1-4：56×42 大地圖——bounds 照野外 bbox 推導（fisoX 60..3132、fisoY 56..1592，留邊）
-    this.cameras.main.setBounds(-100, -210, 3392, 1942);
+    // P1-6：320×320——bounds 照野外 bbox 自四角推導
+    {
+      const bx0 = this.fisoX(0, FIELD_H - 1) - 160, bx1 = this.fisoX(FIELD_W - 1, 0) + 160;
+      const by0 = this.fisoY(0, 0) - 300, by1 = this.fisoY(FIELD_W - 1, FIELD_H - 1) + 80;
+      this.cameras.main.setBounds(bx0, by0, bx1 - bx0, by1 - by0);
+    }
     this.cameras.main.startFollow(this.player, true, 0.12, 0.12);
     this.transitionCd = 0;
     this.portalGracePending = true; // B1：入場寬限（同廣場，第一個 update frame 起算 1.5 秒）
@@ -2200,38 +2417,63 @@ class FieldScene extends Phaser.Scene {
     g.destroy();
   }
 
-  // 地面：草地降飽和（tint）＋入口土路＋傳送點石磚（路易 #1188：地面退後當舞台、出口錨點明確）
-  // P1-4 練功分層可視化：近城區（gx<28）維持明亮草色；深處（gx≥28）草色略沉＋土斑增多，
-  // 玩家一眼知道已進刺殼蟲區。入口大道沿 gy 20–21、入口縱路 gx 3。
+  // 地面：草地降飽和（tint）＋主道土路＋傳送點石磚（路易 #1188：地面退後當舞台、出口錨點明確）
+  // P1-6 練功分層改南北向（分帶讀 maps 表 zones）：南 青嵐草坡（明亮）→中 迴聲丘（草色＋等高
+  // 土帶造坡感）→北 刺殼窪地（草色沉＋土斑密＋殼屑地被）。渲染改分塊烘焙（同廣場策略），
+  // 地圖邊界（全周柵欄＋雙排樹牆）一併烘進塊紋理。
   buildFieldGround() {
-    let seed = 777;
-    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    for (let gy = 0; gy < FIELD_H; gy++) for (let gx = 0; gx < FIELD_W; gx++) {
-      const onPath = gy === 20 || gy === 21 || gx === 3;
-      const nearPortal = Math.abs(gx - 2.2) < 1.6 && Math.abs(gy - 21) < 1.6;
-      const deep = gx >= 28;
-      let tex, tint = 0xFFFFFF;
-      if (nearPortal) tex = 'tile_stone' + ((gx + gy) % 2);
-      else if (onPath) { tex = 'tile_dirt' + ((gx * 5 + gy) % 2); tint = 0xE8E2D2; }
-      else if (deep && (gx * 11 + gy * 7) % 5 === 0) { tex = 'tile_dirt' + ((gx + gy) % 2); tint = 0xCFC4AC; } // 深處土斑
-      else { tex = ((gx * 7 + gy * 13) % 6 === 0) ? 'tile_grass2' : 'tile_grass' + ((gx + gy) % 2); tint = deep ? 0xC9D6B8 : 0xDCE8CE; } // 降飽和近似（既有素材 tint）；深處再沉一階
-      const t = this.add.image(this.fisoX(gx, gy), this.fisoY(gx, gy), tex).setDisplaySize(66, 33);
-      t.setDepth(-1000 + gx + gy);
-      if (tint !== 0xFFFFFF) t.setTint(tint);
-    }
-    // 細節層地被（P1-4：隨面積放大到 210）
+    const F = window.YY_TABLES.maps.windbell_field;
+    const tileFor = (gx, gy) => {
+      const onRoad = gx >= F.roadGx[0] && gx <= F.roadGx[1];
+      const nearPortal = Math.abs(gx - F.portal.gx) < 1.6 && Math.abs(gy - F.portal.gy) < 1.6;
+      const zone = gy >= F.zones.near.gyFrom ? 'near' : gy >= F.zones.mid.gyFrom ? 'mid' : 'deep';
+      if (nearPortal) return { key: 'tile_stone' + ((gx + gy) % 2), tint: 0xFFFFFF };
+      if (onRoad) return { key: 'tile_dirt' + ((gx * 5 + gy) % 2), tint: 0xE8E2D2 };
+      if (zone === 'mid' && gy % 28 < 2) return { key: 'tile_dirt' + ((gx + gy) % 2), tint: 0xD8CBAE }; // 迴聲丘等高土帶（地形起伏感）
+      const dirtMod = zone === 'deep' ? 4 : zone === 'mid' ? 6 : 8;
+      if ((gx * 11 + gy * 7) % dirtMod === 0) return { key: 'tile_dirt' + ((gx + gy) % 2), tint: zone === 'deep' ? 0xCFC4AC : 0xD8CBAE }; // 土斑（窪地最密）
+      const tex = ((gx * 7 + gy * 13) % 6 === 0) ? 'tile_grass2' : 'tile_grass' + ((gx + gy) % 2);
+      return { key: tex, tint: zone === 'deep' ? 0xC9D6B8 : zone === 'mid' ? 0xD2E0C2 : 0xDCE8CE }; // 降飽和近似（既有素材 tint），越北越沉
+    };
+    // 地被（烘焙）：種子 RNG 散布（參數讀 maps 表 scatter.specks）；窪地帶石子比重高＝殼屑感
+    const rnd = lcg(F.scatter.specks.seed);
     const kinds = ['tuft', 'pebble', 'leaf'];
-    for (let i = 0; i < 210; i++) {
+    const specks = [];
+    for (let i = 0; i < F.scatter.specks.count; i++) {
       const gx = Math.floor(rnd() * FIELD_W), gy = Math.floor(rnd() * FIELD_H);
-      const x = this.fisoX(gx, gy) + (rnd() - 0.5) * 40, y = this.fisoY(gx, gy) + (rnd() - 0.5) * 18;
-      if (this.textures.exists(kinds[i % 3])) {
-        const d = this.add.image(x, y, kinds[i % 3]).setDepth(-940 + gx + gy).setAlpha(0.85);
-        d.setScale(0.8 + rnd() * 0.5);
-      }
+      let kind = kinds[i % 3];
+      if (gy < F.zones.mid.gyFrom && i % 3 === 0) kind = 'pebble';
+      specks.push({ gx: gx + rnd(), gy: gy + rnd(), key: kind, tint: 0xFFFFFF, scale: (0.8 + rnd() * 0.5) * 0.9 });
     }
-    // 遠景帶：兩幅並排覆蓋北側
-    for (const bx of [900, 2300]) {
-      const bg = this.add.image(bx, 100, 'backdrop_far').setOrigin(0.5, 1).setDepth(-2500);
+    // 邊界（烘焙）：全周柵欄＋雙排樹牆（玩家走不出去的視覺牆；實際箝制沿用 reducer 界線）
+    const baked = [];
+    const fenceSrc = this.textures.get('prop_fence').getSourceImage();
+    const fenceH = 116 * fenceSrc.height / fenceSrc.width;
+    const treeSrc = this.textures.get('tree').getSourceImage();
+    const treeAsp = treeSrc.height / treeSrc.width;
+    const brnd = lcg(90210);
+    const fence = (gx, gy) => baked.push({ gx, gy, key: 'prop_fence', tint: 0xFFFFFF, w: 116, h: fenceH, foot: true, offY: 14 });
+    for (let gx = 0; gx < FIELD_W; gx++) { fence(gx, 0.6); fence(gx, FIELD_H - 1); }
+    for (let gy = 1; gy < FIELD_H - 1; gy++) { fence(0.6, gy); fence(FIELD_W - 1, gy); }
+    const treeItem = (gx, gy) => { const w = 185 + brnd() * 55; baked.push({ gx, gy, key: 'tree', tint: 0xC4D2B4, w, h: w * treeAsp, foot: true, offY: 14 }); };
+    for (let gx = 0; gx < FIELD_W; gx += 3) { treeItem(gx + brnd() * 1.5, 0.05); treeItem(gx + brnd() * 1.5, FIELD_H - 0.4); }
+    for (let gy = 2; gy < FIELD_H - 2; gy += 3) { treeItem(0.05, gy + brnd() * 1.5); treeItem(FIELD_W - 0.4, gy + brnd() * 1.5); }
+    for (let gx = 4; gx < FIELD_W; gx += 7) { treeItem(gx + brnd() * 2, 2.6); treeItem(gx + brnd() * 2, FIELD_H - 3.4); }
+    for (let gy = 6; gy < FIELD_H - 4; gy += 7) { treeItem(2.6, gy + brnd() * 2); treeItem(FIELD_W - 3.4, gy + brnd() * 2); }
+    this.groundLayer = makeChunkGround(this, {
+      id: 'field', tilesW: FIELD_W, tilesH: FIELD_H,
+      isoX: (gx, gy) => this.fisoX(gx, gy), isoY: (gx, gy) => this.fisoY(gx, gy),
+      worldToGrid: (x, y) => this.fWorldToGrid(x, y),
+      tileFor, specks, baked
+    });
+    this.groundLayer.update();
+    // 遠景帶：沿北側兩邊（gy≈0 邊與 gx≈0 邊）鋪排
+    for (let gx = 8; gx < FIELD_W; gx += 38) {
+      const bg = this.add.image(this.fisoX(gx, -2), this.fisoY(gx, -2) + 30, 'backdrop_far').setOrigin(0.5, 1).setDepth(-2500);
+      bg.setDisplaySize(1700, 265);
+    }
+    for (let gy = 30; gy < FIELD_H; gy += 46) {
+      const bg = this.add.image(this.fisoX(-2, gy), this.fisoY(-2, gy) + 30, 'backdrop_far').setOrigin(0.5, 1).setDepth(-2500);
       bg.setDisplaySize(1700, 265);
     }
   }
@@ -2247,33 +2489,50 @@ class FieldScene extends Phaser.Scene {
       if (opts.r) this.fObstacles.push({ x, y: y - 6, r: opts.r });
       return o;
     };
-    // P1-4：樹叢橫貫全圖（近城疏、深處密），深處加木箱與圍籬殘段標示獵場感
-    for (const [gx, gy] of [[7, 6], [15, 5], [26, 7], [34, 5], [46, 8], [52, 20], [9, 34], [20, 37], [33, 38], [48, 34], [28, 24], [54, 30]]) {
-      place(gx, gy, 'tree', 210, { r: 20 });
-    }
-    place(12, 16, 'prop_bush', 78); place(24, 14, 'prop_bush', 84); place(19, 30, 'prop_bush', 76); place(31, 18, 'prop_bush', 80);
-    place(38, 24, 'prop_bush', 82); place(47, 30, 'prop_bush', 78); place(52, 12, 'prop_bush', 80);
-    place(11, 24, 'prop_flowers', 92); place(23, 8, 'prop_flowers', 88); place(30, 33, 'prop_flowers', 90);
-    place(16, 3, 'prop_fence', 108); place(18.2, 3, 'prop_fence', 108); place(6, 27, 'prop_fence', 108); place(42, 40, 'prop_fence', 108); place(44.2, 40, 'prop_fence', 108);
-    place(21, 19, 'prop_crates', 78, { r: 26 });
-    place(41, 22, 'prop_crates', 82, { r: 26 });
-    // 入口告示：地名錨點
-    place(4.6, 19.2, 'prop_sign', 66);
-    const sx = this.fisoX(4.6, 19.2), sy = this.fisoY(4.6, 19.2);
-    this.add.text(sx, sy - 66, window.YY_TABLES.maps.windbell_field.name, {
-      fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#FFF9EE',
-      backgroundColor: 'rgba(70,58,90,0.6)', padding: { x: 6, y: 2 }
-    }).setOrigin(0.5, 1).setDepth(sy + 4);
-    // 深處告示：刺殼蟲區警示（出口錨點思維的延伸——進深處前先看到界碑）
-    place(29, 19.2, 'prop_sign', 66);
-    const dx2 = this.fisoX(29, 19.2), dy2 = this.fisoY(29, 19.2);
-    this.add.text(dx2, dy2 - 66, window.YY_TABLES.maps.windbell_field.zones.deep.name + '・刺殼蟲出沒', { // 界碑區域名讀 maps 表 zones
-      fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#FFE9A8',
-      backgroundColor: 'rgba(90,58,50,0.65)', padding: { x: 6, y: 2 }
-    }).setOrigin(0.5, 1).setDepth(dy2 + 4);
-    // 回城傳送點（入口西側，P1-4 隨入口大道移到 (2.2, 21)）
-    const px = this.fisoX(2.2, 21), py = this.fisoY(2.2, 21);
-    this.portalPos = { gx: 2.2, gy: 21, x: px, y: py };
+    // P1-6：景觀散布（種子 RNG、參數讀 maps 表 scatter）——樹/灌木/花叢散布全圖，
+    // 避開主道／傳送點／入場點／怪物叢集獵場；物件走相機範圍剔除（fieldCuller）。
+    const F = window.YY_TABLES.maps.windbell_field;
+    const clusters = [];
+    for (const def of Object.values(window.YY_TABLES.monsters)) for (const c of def.clusters || []) clusters.push(c);
+    const clearOf = (gx, gy) => Math.abs(gx - (F.roadGx[0] + F.roadGx[1]) / 2) > 2.6
+      && !(Math.abs(gx - F.portal.gx) < 7 && Math.abs(gy - F.portal.gy) < 7)
+      && !(Math.abs(gx - F.spawn.gx) < 5 && Math.abs(gy - F.spawn.gy) < 5)
+      && clusters.every(c => (gx - c.gx) ** 2 + (gy - c.gy) ** 2 > (c.radius + 1.2) ** 2);
+    const cullItems = [];
+    const scatterKind = (tex, count, seed, w0, w1, r) => {
+      const rnd = lcg(seed); let n = 0, guard = 0;
+      while (n < count && guard++ < count * 30) {
+        const gx = 3 + rnd() * (FIELD_W - 6), gy = 3 + rnd() * (FIELD_H - 6);
+        if (!clearOf(gx, gy)) continue;
+        const o = place(gx, gy, tex, w0 + Math.floor(rnd() * (w1 - w0)), r ? { r } : {});
+        const sh = this.children.list[this.children.list.length - 2];
+        cullItems.push({ objs: [o, sh], x: o.x, y: o.y });
+        n++;
+      }
+    };
+    scatterKind('tree', F.scatter.trees.count, F.scatter.trees.seed, 185, 235, 20);
+    scatterKind('prop_bush', F.scatter.bushes.count, F.scatter.bushes.seed, 72, 92, 0);
+    scatterKind('prop_flowers', F.scatter.flowers.count, F.scatter.flowers.seed, 84, 96, 0);
+    this.fieldCuller = makeCuller(this, cullItems);
+    this.fieldCuller.update(true);
+    // 主道旁木箱（補給感）
+    place(150, 200, 'prop_crates', 78, { r: 26 });
+    place(172, 120, 'prop_crates', 82, { r: 26 });
+    // 分層告示（主道東側界碑，區域名讀 maps 表 zones）：入口地名／迴聲丘／刺殼窪地警示
+    const sign = (gx, gy, text, color, bg) => {
+      place(gx, gy, 'prop_sign', 66);
+      const sx = this.fisoX(gx, gy), sy = this.fisoY(gx, gy);
+      this.add.text(sx, sy - 66, text, {
+        fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color,
+        backgroundColor: bg, padding: { x: 6, y: 2 }
+      }).setOrigin(0.5, 1).setDepth(sy + 4);
+    };
+    sign(167, 301, F.name, '#FFF9EE', 'rgba(70,58,90,0.6)');
+    sign(166, 213, F.zones.mid.name, '#FFF9EE', 'rgba(70,58,90,0.6)');
+    sign(166, 108, F.zones.deep.name + '・刺殼蟲出沒', '#FFE9A8', 'rgba(90,58,50,0.65)');
+    // 回城傳送點（南端入場點旁，位置讀 maps 表 portal）
+    const px = this.fisoX(F.portal.gx, F.portal.gy), py = this.fisoY(F.portal.gx, F.portal.gy);
+    this.portalPos = { gx: F.portal.gx, gy: F.portal.gy, x: px, y: py };
     const pg = this.add.graphics().setDepth(py + 2);
     pg.lineStyle(3, 0x7FD4FF, 0.95); pg.strokeEllipse(px, py, 92, 42);
     pg.lineStyle(1.5, 0xBFEAFF, 0.8); pg.strokeEllipse(px, py, 64, 28);
@@ -2460,6 +2719,9 @@ class FieldScene extends Phaser.Scene {
       const def = window.YY_TABLES.monsters[view.monsterId];
       const cheb = (ax, ay, bx, by) => Math.max(Math.abs(ax - bx), Math.abs(ay - by));
       const distP = cheb(pgx, pgy, view.viewGx, view.viewGy);
+      // P1-6 效能門檻：逾 maps 表 aiRadius（20 格）的怪物不啟用 AI（大地圖 115 隻全場跑
+      // 狀態機太貴）；半徑內行為與舊版完全相同。待機怪的血條/名牌位置不變、不需清理。
+      if (distP > ((window.YY_TABLES.maps.windbell_field || {}).aiRadius || 20)) continue;
       const distHomeP = cheb(pgx, pgy, view.homeGx, view.homeGy);
       const distHome = cheb(view.viewGx, view.viewGy, view.homeGx, view.homeGy);
       // ---- P1-4.7 戰鬥狀態機：wander（游走）→ chase（追擊）→ return（脫戰回巢） ----
@@ -2875,10 +3137,13 @@ class FieldScene extends Phaser.Scene {
 
   // P1-4.1（P1-4.8 併入）：野外分區（邊界讀 maps zones 表 deep.gxFrom）
   fieldZone() {
+    // P1-6：分層改南北向——照 maps 表 zones 的 gy 分帶（南 near／中 mid／北 deep）
     const pl = store.player();
     if (!pl || pl.pos.scene !== 'windbell_field') return null;
-    const deep = window.YY_TABLES.maps.windbell_field.zones.deep;
-    return pl.pos.gx >= (deep.gxFrom || 29) ? 'deep' : 'near';
+    const Z = window.YY_TABLES.maps.windbell_field.zones;
+    if (pl.pos.gy >= Z.near.gyFrom) return 'near';
+    if (pl.pos.gy >= Z.mid.gyFrom) return 'mid';
+    return 'deep';
   }
   // P1-4.8 修訂版（源 P1-4.1 checkZoneWarnings，SP 口徑改箭矢）：進刺殼窪地且剩箭 < arrowWarnBelow
   // （maps 表、現行 20）→ 提醒一次（帶實際剩量）；箭矢低量/歸零 latch 於值回升時重置。
@@ -2951,7 +3216,7 @@ class FieldScene extends Phaser.Scene {
     ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 超出射程打不到，靠近一點 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-5', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-6', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildFieldTouch(ui);
     this._fieldHudPending = true; // B2：首次 refreshFieldHUD 延後到第一個 update frame（同廣場 'cut' 競態）
@@ -3037,10 +3302,10 @@ class FieldScene extends Phaser.Scene {
     this.input.keyboard.on('keydown-C', () => this.toggleSitF());
   }
   enterPlaza() {
-    // P1-4：回城落點南門內側；B1 修（P1-4 附錄）：原落點 (24, 33.6) 經 worldToGrid 換算距出城傳送點
-    // (24,34.5) 僅 0.5875 格 < 觸發半徑 0.9 → 回城即彈回野外。改落 (24, 32.5)：名目距 2.0 格、
-    // 換算後約 1.69 格，穩在觸發外；另加場景入場 transitionCd 寬限雙保險（見兩場景 update）。
-    const r = store.dispatch('ENTER_MAP', { scene: 'plaza', gx: 24, gy: 32.5 });
+    // P1-6：回城落點讀 maps 表 plaza.portalLanding（南門內側、距出城傳送點 4.5 格，
+    // 穩在觸發半徑外；B1 彈回事故的教訓保留，另有入場 transitionCd 寬限雙保險）。
+    const land = window.YY_TABLES.maps.plaza.portalLanding;
+    const r = store.dispatch('ENTER_MAP', { scene: 'plaza', gx: land.gx, gy: land.gy });
     if (r.rejected) return false;
     // P1-4.1（P1-4.8 併入）：補箭事件 → 廣場進場顯示明示（暫定機制要講明）
     const refill = ((r && r.events) || []).find(e => e.type === 'ARROWS_REFILLED');
@@ -3052,6 +3317,9 @@ class FieldScene extends Phaser.Scene {
 
   update(time, delta) {
     if (!this.player || !this.keys) return;
+    // P1-6：分塊地面與散布物件剔除隨相機更新（內部有範圍鍵節流）
+    if (this.groundLayer) this.groundLayer.update();
+    if (this.fieldCuller) this.fieldCuller.update();
     // B1：入場寬限落定（1.5 秒內回城傳送判定不觸發，避免落點與傳送點相鄰時入場即彈回）
     if (this.portalGracePending) { this.portalGracePending = false; this.transitionCd = Math.max(this.transitionCd || 0, time + 1500); }
     // B2：建置期延後的首次 refreshFieldHUD 在此補跑
@@ -3374,7 +3642,7 @@ function runAutotest(scene) {
         && (R.detail.profileUI.labelText || '').includes(jobNameOf())
         && (R.detail.profileUI.panelName || '').indexOf(scene.profile.name) === 0
         && R.detail.profileUI.ringExists && R.detail.profileUI.markerExists
-        && R.detail.profileUI.versionText === 'P1-5' && ptrTotal >= 3;
+        && R.detail.profileUI.versionText === 'P1-6' && ptrTotal >= 3;
       // ⑩ P1 創角姓名驗證（v1.1 文案）：長度/空白/符號三類
       {
         const V = window.__YY_VALIDATE_NAME;
@@ -3467,8 +3735,10 @@ function runAutotest(scene) {
         }
         const views = fscene && fscene.monsterViews ? Object.keys(fscene.monsterViews).length : 0;
         const aliveViews = fscene ? Object.values(fscene.monsterViews).filter(v => v.container.visible).length : 0;
-        R.detail.field = { entered, fieldActive: !!fscene, views, aliveViews, playerScene: store.player().pos.scene };
-        R.pass.fieldEntry = entered && !!fscene && views === 15 && aliveViews === 15;
+        // P1-6：怪物總數改叢集制——期望值照 monsters 表叢集數加總（兔 66＋蟲 49＝115），不寫死
+        const expectedViews = Object.values(window.YY_TABLES.monsters).reduce((n, d) => n + (d.clusters ? d.clusters.reduce((a, c) => a + c.count, 0) : (d.spawns || []).length), 0);
+        R.detail.field = { entered, fieldActive: !!fscene, views, aliveViews, expectedViews, playerScene: store.player().pos.scene };
+        R.pass.fieldEntry = entered && !!fscene && views === expectedViews && aliveViews === expectedViews;
       }
       // ⑬ P1 戰鬥循環：真箭命中一隻＋performAttack 連殺到 Base Lv.2（雙軌/金幣/掉落結算）
       if (fscene) {
@@ -3477,7 +3747,7 @@ function runAutotest(scene) {
         // 凍結 #1 游走（只凍視圖呈現），依其現位計算箭路對位：等距投影下箭的水平線
         // 需對齊怪物身體中心——站位取 (viewGx-3, viewGy+2.25)：切比雪夫距離 3、箭路偏差 ≈24px < 命中半徑 30
         v1.tx = v1.viewGx; v1.ty = v1.viewGy; v1.wanderT = 1e9;
-        const gx1 = Math.max(0.2, v1.viewGx - 3), gy1 = Math.min(40.8, v1.viewGy + 2.25);
+        const gx1 = Math.max(0.2, v1.viewGx - 3), gy1 = Math.min(window.YY_TABLES.maps.windbell_field.gy[1] - 1, v1.viewGy + 2.25);
         fs.player.setPosition(fs.fisoX(gx1, gy1), fs.fisoY(gx1, gy1) + 10);
         fs.player.dir = 'E'; fs.setPoseF('idle'); fs.player.vx = 0; fs.player.vy = 0;
         store.dispatch('MOVE', { scene: 'windbell_field', gx: Math.round(gx1 * 100) / 100, gy: Math.round(gy1 * 100) / 100 });
@@ -3555,7 +3825,7 @@ function runAutotest(scene) {
         };
         const standWest = (v, dist, dyOff) => {
           v.tx = v.viewGx; v.ty = v.viewGy; v.wanderT = 1e9;
-          const gx = Math.max(0.2, v.viewGx - dist), gy = Math.min(40.8, v.viewGy + dyOff);
+          const gx = Math.max(0.2, v.viewGx - dist), gy = Math.min(window.YY_TABLES.maps.windbell_field.gy[1] - 1, v.viewGy + dyOff);
           fs.player.setPosition(fs.fisoX(gx, gy), fs.fisoY(gx, gy) + 10);
           fs.player.dir = 'E'; fs.setPoseF('idle'); fs.player.vx = 0; fs.player.vy = 0;
           store.dispatch('MOVE', { scene: 'windbell_field', gx: Math.round(gx * 100) / 100, gy: Math.round(gy * 100) / 100 });
