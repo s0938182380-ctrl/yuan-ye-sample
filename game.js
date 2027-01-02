@@ -1,4 +1,11 @@
-/* 《原野新章》P1-4（擴圖包：載入壓縮＋正式大地圖，2027-01-02）
+/* 《原野新章》P1-4.4（強制橫向・統一規格，2027-01-02，聖元定案）
+ *  遊戲永遠橫向：視窗橫向→原生；視窗直向＋裝置橫向（主畫面模式）→ stage 內旋轉
+ *  90° 正向全螢幕（CSS rotate 包覆層＋getParentBounds 改讀 layout 尺寸＋
+ *  transformPointer 反旋轉映射）；視窗與裝置皆直向→長條置中＋轉橫提示層。
+ *  模式偵測/錨定/旋轉全在檔尾 P1-4.4 段（取代 4.2/4.3 段），細節與驗證見
+ *  P1-REPORT-4.4.md。DOM 層（標題/錯誤/全螢幕鈕）收進 index.html 的 #yy-stage
+ *  一起旋轉，命中走瀏覽器原生。
+ * 《原野新章》P1-4（擴圖包：載入壓縮＋正式大地圖，2027-01-02）
  *  壓縮：素材改外部 WebP 檔案載入（assets/*.webp，q82；原 base64 PNG 內嵌 9.7MB → WebP 實測見報告）；
  *      測試路徑（file://）實測 loader/外部圖不可行，續走 data URI 注入但 payload 同步換 WebP。
  *  擴圖（聖元 10:22 定案）：新章城 24×18 → 48×36（約 4 倍、鏡頭捲動、五分區：廣場/市集/教堂/靶場/住宅巷，
@@ -857,7 +864,7 @@ class PlazaScene extends Phaser.Scene {
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
     // v4 修4：畫面內版本號常駐（吉兒要求防混版）；P1-3 附修2：改 P1-3＋加深色底——原白字在廣場淺色背景上看不見
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.3', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.4', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildTouchControls(ui);
   }
@@ -2017,7 +2024,7 @@ class FieldScene extends Phaser.Scene {
     ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 超出射程打不到，靠近一點 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.3', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-4.4', { fontFamily: 'monospace', fontSize: '10px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.55)', padding: { x: 5, y: 2 } }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildFieldTouch(ui);
     this._fieldHudPending = true; // B2：首次 refreshFieldHUD 延後到第一個 update frame（同廣場 'cut' 競態）
@@ -2406,7 +2413,7 @@ function runAutotest(scene) {
       R.pass.profileUI = R.detail.profileUI.labelText === scene.profile.name
         && (R.detail.profileUI.panelName || '').indexOf(scene.profile.name) === 0
         && R.detail.profileUI.ringExists && R.detail.profileUI.markerExists
-        && R.detail.profileUI.versionText === 'P1-4.3' && ptrTotal >= 3;
+        && R.detail.profileUI.versionText === 'P1-4.4' && ptrTotal >= 3;
       // ⑩ P1 創角姓名驗證（v1.1 文案）：長度/空白/符號三類
       {
         const V = window.__YY_VALIDATE_NAME;
@@ -2700,36 +2707,39 @@ window.addEventListener('load', () => {
   setTimeout(__yyRelayout, 800);
 });
 
-// P1-4.2 視口追蹤段（250ms 輪詢＋getParentBounds→refresh）已由下方 P1-4.3
-// vv 錨定段整段取代（4.2 的輪詢與 refresh 路徑保留在新段內）；4.2 原段文字
-// 見 hotfix-p142/game.js 2703–2774 行與 P1-REPORT-4.2.md。
-// P1-4.3 熱修（2027-01-02，聖元 iPhone 主畫面 App 診斷錄影數值定案）：橫向時 vv 與
-// inner 皆 734×334、orientationchange 有觸發、P1-4.2 的 refresh 有執行，但 canvas
-// rect 為 (52,59) 629×393——#game 依 layout/dvh 高 393 排版，canvas 高 393 超過 vv
-// 可見高 334 且整體下偏 59px，遊戲底部 59px 落在可見區外，射/坐鈕下半被切、點按
-// 多落 none 或負座標。結論：病灶在 CSS 版面層的尺寸來源（layout viewport ≠ visual
-// viewport），不是事件、不是 Phaser 快取；P1-4.2 的 refresh-only 在此分支無米下鍋
-// （其報告已預告此分流）。本段改「visualViewport 錨定版面」：
-//  (1) #game 與全螢幕 DOM 層（#yy-intro／#yy-error）改以 vv 為唯一尺寸來源：
-//      position:absolute，left/top = vv.offsetLeft/offsetTop、width/height =
-//      vv.width/vv.height（layout 座標）。元素在 layout 座標 (offsetLeft, offsetTop)
-//      處、大小等於 vv，其 getBoundingClientRect 恰為 (0,0,vv.w,vv.h)——完整覆蓋
-//      可見區、不下偏。#fsbtn／#fstip 非全螢幕層，同段以 vv 盒子換算位置一併錨定
-//      （fsbtn 的 safe-area 偏移在首次錨定前自 computed style 讀回快取，不覆蓋掉）。
-//  (2) 這不是 P1-3 式開機釘死：數值由 250ms 輪詢持續追蹤現行 vv（含轉向、鍵盤
-//      彈出、網址列收合），vv 一變下一輪就跟著改；套用後走 P1-4.2 已驗證路徑
-//      getParentBounds() → refresh()。
-//  (3) body 防捲：index.html CSS 已加 body{position:fixed; inset:0}（防橡皮筋捲動
-//      讓 layout 原點漂移），同時 body 成為上述 absolute 層的 containing block，
-//      其原點即 layout viewport 原點，錨定座標成立。DOM 錨定不依賴 Phaser boot，
-//      標題層在遊戲 boot 前就已落在可見區內。
-//  (4) vv 不可用（舊瀏覽器）時完全退回 P1-4.2 行為：不寫任何 style、僅以
-//      innerWidth/Height 變化觸發 refresh——桌機／Safari 分頁／平板路徑不變。
-//  (5) 診斷面 window.__YY_VIEWPORT_WATCH 欄位與 P1-4.2 相容（vv, inner, rect,
-//      polls, refreshes, mismatchSamples），新增 anchor（最近套用的 vv 盒子）
-//      與 anchored（是否已錨定）；mismatch 定義改為「#game rect 偏離 vv 可見矩形
-//      (0,0,vv.w,vv.h)」——錨定生效後應恆為 0 增長。
+// P1-4.2／4.3 的輪詢＋refresh＋vv 錨定段已由下方 P1-4.4 段整段取代（輪詢與
+// getParentBounds() → refresh() 路徑保留在新段內）；4.2/4.3 原段文字見
+// hotfix-p142/game.js、hotfix-p143/game.js 與 P1-REPORT-4.2/4.3.md。
+// P1-4.4 強制橫向・統一規格（2027-01-02，聖元定案，全域規則取代逐環境補丁）：
+// 遊戲永遠以橫向呈現，所有入口同一套行為，模式只看「視窗形狀 × 裝置方向」：
+//  (1) native  ：視窗本身是橫向（vv.w ≥ vv.h；桌機/平板/Safari 橫向）→ stage＝vv
+//      盒子、原生呈現不旋轉（即 4.3 的 vv 錨定，改為只錨 #yy-stage 包覆層）。
+//  (2) rotate  ：視窗直向但裝置實體橫向（screen.orientation.angle＝90/270）→
+//      stage layout 改 vv 交換尺寸（寬=vv.h、高=vv.w）、中心對齊 vv 中心、
+//      transform: rotate(±90deg)（angle 90→+90、270→−90；CSS 正角為順時針，
+//      裝置逆時針轉 90°（angle 90）時內容順時針轉 +90 才正向，已於 spike 驗證）。
+//      #yy-intro/#yy-error/#fsbtn/#fstip 同在 stage 內一起轉，DOM 命中瀏覽器
+//      原生處理；Phaser 掛在 stage 內的 #game、維持 960×600 FIT。
+//  (3) letterbox：視窗直向且裝置也直向 → stage＝vv 盒子、遊戲 FIT 成橫向長條
+//      置中，#yy-rotate-hint 提示層顯示（pointer-events:none、只佔底部非互動
+//      暗區，永遠不擋按鈕——擇此作法，不做可關閉）。
+// 輸入映射（rotate 模式的關鍵）：Phaser ScaleManager 以 parent 的
+// getBoundingClientRect（旋轉後 AABB、寬高互換）算 parentSize，FIT 會照直向盒
+// 排版——故旋轉期間把 ScaleManager.getParentBounds 換成讀 parent 的
+// offsetWidth/offsetHeight（layout 尺寸、不受 transform 影響），退出即還原；
+// ScaleManager.step 內部同走此方法，patch 全路徑生效。指標：
+// InputManager.transformPointer 以 axis-aligned 的 canvasBounds 映射，旋轉後
+// 必錯位——覆寫它：旋轉期間依 CSS 旋轉角把 page 座標繞 canvas AABB 中心反轉
+// 回未旋轉座標系再換算遊戲座標（prevPosition/smoothFactor 語義照原版保留）。
+// P1-4.3 的 vv 切片錨定在 rotate 模式下停用（改錨完整 vv 直向矩形推導的交換
+// 盒子）；4.2/4.3 的 250ms 輪詢保留作模式偵測與尺寸來源；vv 不可用時以
+// innerWidth/Height 盒子（offset 0）退回，行為等同舊路徑。
+// 診斷面 window.__YY_VIEWPORT_WATCH 欄位與 4.3 相容（vv, inner, rect, polls,
+// refreshes, mismatchSamples, anchor, anchored），新增 rotate{mode,deg,angle}；
+// mismatch 定義：native/letterbox＝#game rect 偏離 vv 矩形；rotate＝stage 的
+// AABB 偏離 vv 矩形（錨定/旋轉正確時應恆合）。
 const __yyViewportWatch = (() => {
+  const stage = document.getElementById('yy-stage');
   const readVvFull = () => {
     const vv = window.visualViewport;
     if (!vv) return null;
@@ -2738,100 +2748,175 @@ const __yyViewportWatch = (() => {
       x: Math.round(vv.offsetLeft || 0), y: Math.round(vv.offsetTop || 0)
     };
   };
-  const readRectFull = () => {
-    const el = document.getElementById('game');
-    if (!el) return { left: 0, top: 0, width: 0, height: 0 };
-    const r = el.getBoundingClientRect();
-    return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+  const readAngle = () => {
+    let a = null;
+    try { if (window.screen && screen.orientation && typeof screen.orientation.angle === 'number') a = screen.orientation.angle; } catch (e) {}
+    if (a === null && typeof window.orientation === 'number') a = window.orientation;
+    if (a === null) return 0;
+    return ((Math.round(a) % 360) + 360) % 360;
+  };
+  const scaleMgr = () => {
+    try { return (typeof game !== "undefined" && game && game.scale) ? game.scale : null; } catch (e) { return null; }
   };
   const syncRefresh = () => {
     try {
-      const sm = (typeof game !== "undefined" && game && game.scale) ? game.scale : null;
+      const sm = scaleMgr();
       if (!sm) return;
       if (sm.getParentBounds) sm.getParentBounds();
       sm.refresh();
     } catch (e) {}
   };
-  const canvasOffFit = (rect) => {
+  // ---- rotate 模式狀態（transformPointer 覆寫即時讀取） ----
+  let rotateDeg = 0; // 0＝非旋轉；+90 / −90＝stage 的 CSS rotate 角度
+  // ---- 輸入覆寫：Phaser.Input.InputManager.prototype.transformPointer ----
+  // 原版：prevPosition←position 後以 scaleManager.transformX/Y（canvasBounds
+  // axis-aligned）換算。旋轉時 canvasBounds 是旋轉後 AABB，映射必錯；改繞
+  // canvas AABB 中心把座標反旋轉回未旋轉的 canvas CSS 座標系（AABB 寬高即
+  // 未旋轉 canvas 的高×寬），再按 gameSize 比例換算成遊戲座標。
+  try {
+    const IM = (typeof Phaser !== "undefined" && Phaser.Input && Phaser.Input.InputManager) ? Phaser.Input.InputManager : null;
+    if (IM && !IM.prototype.__yyRotatePatched) {
+      const origTP = IM.prototype.transformPointer;
+      IM.prototype.transformPointer = function (pointer, x, y, wasMove) {
+        if (!rotateDeg) return origTP.call(this, pointer, x, y, wasMove);
+        const canvas = this.canvas || (this.game && this.game.canvas);
+        if (!canvas) return origTP.call(this, pointer, x, y, wasMove);
+        const r = canvas.getBoundingClientRect();
+        if (!r.width || !r.height) return origTP.call(this, pointer, x, y, wasMove);
+        const pos = pointer.position, prev = pointer.prevPosition;
+        prev.x = pos.x; prev.y = pos.y;
+        const px = x - (window.pageXOffset || 0), py = y - (window.pageYOffset || 0);
+        const dx = px - (r.left + r.width / 2), dy = py - (r.top + r.height / 2);
+        let lx, ly; // 未旋轉 canvas 座標系下、相對 canvas 中心的偏移
+        if (rotateDeg === 90) { lx = dy; ly = -dx; } else { lx = -dy; ly = dx; }
+        const gw = (this.scaleManager && this.scaleManager.width) || 960;
+        const gh = (this.scaleManager && this.scaleManager.height) || 600;
+        const gx = (lx + r.height / 2) / r.height * gw;
+        const gy = (ly + r.width / 2) / r.width * gh;
+        const sf = pointer.smoothFactor;
+        if (wasMove && sf) { pos.x = gx * sf + prev.x * (1 - sf); pos.y = gy * sf + prev.y * (1 - sf); }
+        else { pos.x = gx; pos.y = gy; }
+      };
+      IM.prototype.__yyRotatePatched = true;
+    }
+  } catch (e) {}
+  // ---- rotate 模式：ScaleManager.getParentBounds 改讀 layout 尺寸 ----
+  // 同時必須 patch updateCenter：原版以 canvas.getBoundingClientRect()（旋轉後
+  // AABB、寬高互換）算置中 margins，canvas 會被推到部分出界（spike 實測 AABB
+  // 偏移 (+118,+118)/(−118,−118)，連帶使上方遊戲點的實體落點跑出視窗）；
+  // 改用 offsetWidth/offsetHeight（layout 尺寸）即與未旋轉時等價。
+  let gpbPatched = false, origGPB = null, origUC = null;
+  const setRotatePatch = (on) => {
     try {
-      const sm = (typeof game !== "undefined" && game && game.scale) ? game.scale : null;
-      const c = document.querySelector('canvas');
-      if (!sm || !c || !rect.width || !rect.height) return false;
-      const r = c.getBoundingClientRect();
-      const s = Math.min(rect.width / sm.width, rect.height / sm.height);
-      return Math.abs(r.width - sm.width * s) > 4 || Math.abs(r.height - sm.height * s) > 4;
-    } catch (e) { return false; }
-  };
-  // ---- P1-4.3 vv 錨定 ----
-  const FULL_LAYERS = ['game', 'yy-intro', 'yy-error'];
-  let fsOff = null; // fsbtn 的 CSS 偏移（safe-area 解析後 px），首次錨定前讀回快取
-  const setBox = (el, v) => {
-    el.style.position = 'absolute';
-    el.style.left = v.x + 'px'; el.style.top = v.y + 'px';
-    el.style.width = v.w + 'px'; el.style.height = v.h + 'px';
-    el.style.right = 'auto'; el.style.bottom = 'auto'; el.style.margin = '0';
-  };
-  const applyAnchor = (v) => {
-    for (const id of FULL_LAYERS) { const el = document.getElementById(id); if (el) setBox(el, v); }
-    const fs = document.getElementById('fsbtn');
-    if (fs) {
-      if (!fsOff) {
-        const cs = getComputedStyle(fs);
-        fsOff = { top: parseFloat(cs.top) || 10, right: parseFloat(cs.right) || 10 };
+      const sm = scaleMgr();
+      if (!sm) return;
+      if (on && !gpbPatched) {
+        origGPB = sm.getParentBounds;
+        origUC = sm.updateCenter;
+        sm.getParentBounds = function () {
+          if (!this.parent) return false;
+          const w = this.parent.offsetWidth || 0, h = this.parent.offsetHeight || 0;
+          const t = this.parentSize;
+          if (t.width !== w || t.height !== h) { t.setSize(w, h); return true; }
+          return false;
+        };
+        sm.updateCenter = function () {
+          const C = (typeof Phaser !== "undefined" && Phaser.Scale && Phaser.Scale.Center) ? Phaser.Scale.Center : { NO_CENTER: 0, CENTER_HORIZONTALLY: 2, CENTER_VERTICALLY: 3 };
+          if (this.autoCenter === C.NO_CENTER) return;
+          const canvas = this.canvas, style = canvas.style;
+          let ml = Math.floor((this.parentSize.width - (canvas.offsetWidth || 0)) / 2);
+          let mt = Math.floor((this.parentSize.height - (canvas.offsetHeight || 0)) / 2);
+          if (this.autoCenter === C.CENTER_HORIZONTALLY) mt = 0;
+          else if (this.autoCenter === C.CENTER_VERTICALLY) ml = 0;
+          style.marginLeft = ml + 'px'; style.marginTop = mt + 'px';
+        };
+        gpbPatched = true;
+      } else if (!on && gpbPatched) {
+        if (origGPB) sm.getParentBounds = origGPB;
+        if (origUC) sm.updateCenter = origUC;
+        origGPB = null; origUC = null; gpbPatched = false;
       }
-      fs.style.position = 'absolute';
-      fs.style.left = (v.x + v.w - fsOff.right - (fs.offsetWidth || 48)) + 'px';
-      fs.style.top = (v.y + fsOff.top) + 'px';
-      fs.style.right = 'auto'; fs.style.bottom = 'auto';
-    }
-    const tip = document.getElementById('fstip');
-    if (tip) {
-      tip.style.position = 'absolute';
-      tip.style.left = (v.x + Math.round(v.w / 2)) + 'px';
-      tip.style.top = (v.y + v.h - Math.round(v.h * 0.12) - (tip.offsetHeight || 0)) + 'px';
-      tip.style.bottom = 'auto'; tip.style.right = 'auto';
-    }
+    } catch (e) {}
   };
-  // 輔助簽名：fsbtn 出現（script 順序晚於 game.js）或 fstip 高度變化（隱藏→顯示）
-  // 時，即使 vv 未變也要重錨一次，確保這兩層跟上。
-  const auxSig = () => {
-    const fs = document.getElementById('fsbtn');
-    const tip = document.getElementById('fstip');
-    return (fs ? 'f' : '-') + ':' + (tip ? tip.offsetHeight : -1);
+  // ---- stage 錨定/旋轉 ----
+  const applyStage = (v, mode, deg) => {
+    if (!stage) return null;
+    let box;
+    if (mode === 'rotate') {
+      box = { x: v.x + (v.w - v.h) / 2, y: v.y + (v.h - v.w) / 2, w: v.h, h: v.w };
+      stage.style.transform = 'rotate(' + deg + 'deg)';
+      stage.style.transformOrigin = 'center center';
+    } else {
+      box = { x: v.x, y: v.y, w: v.w, h: v.h };
+      stage.style.transform = '';
+    }
+    stage.style.left = box.x + 'px'; stage.style.top = box.y + 'px';
+    stage.style.width = box.w + 'px'; stage.style.height = box.h + 'px';
+    stage.style.right = 'auto'; stage.style.bottom = 'auto'; stage.style.margin = '0';
+    return box;
+  };
+  // 提示層逐輪同步（不能在 init 抓 element：game.js 執行時 #yy-rotate-hint
+  // 尚未解析、會抓到 null；且 letterbox 靜止時 sig 不變、applyStage 不重跑）
+  let lastHintMode = null;
+  const syncHint = (mode) => {
+    if (mode === lastHintMode) return;
+    const el = document.getElementById('yy-rotate-hint');
+    if (!el) return; // 尚未解析：不更新 lastHintMode，下一輪再試
+    lastHintMode = mode;
+    el.style.display = (mode === 'letterbox') ? '' : 'none';
+  };
+  const stageRect = () => {
+    if (!stage) return { left: 0, top: 0, width: 0, height: 0 };
+    const r = stage.getBoundingClientRect();
+    return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+  };
+  const gameRect = () => {
+    const el = document.getElementById('game');
+    if (!el) return { left: 0, top: 0, width: 0, height: 0 };
+    const r = el.getBoundingClientRect();
+    return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
   };
   const state = {
     vv: [0, 0], inner: [window.innerWidth, window.innerHeight],
     rect: [0, 0], rectFull: { left: 0, top: 0, width: 0, height: 0 },
-    polls: 0, refreshes: 0, mismatchSamples: 0, anchor: null, anchored: false
+    polls: 0, refreshes: 0, mismatchSamples: 0, anchor: null, anchored: false,
+    rotate: { mode: 'native', deg: 0, angle: 0 }
   };
   window.__YY_VIEWPORT_WATCH = state;
-  let lastAnchor = null, lastAux = null, lastInner = null;
+  let lastSig = null;
   const check = () => {
     state.polls++;
-    const rect = readRectFull();
     state.inner = [window.innerWidth, window.innerHeight];
-    state.rect = [rect.width, rect.height]; state.rectFull = rect;
-    const v = readVvFull();
-    if (v) {
-      state.vv = [v.w, v.h];
-      const off = Math.abs(rect.left) > 2 || Math.abs(rect.top) > 2 ||
-        Math.abs(rect.width - v.w) > 2 || Math.abs(rect.height - v.h) > 2;
-      if (off) state.mismatchSamples++;
-      const vvChanged = !lastAnchor || v.w !== lastAnchor.w || v.h !== lastAnchor.h ||
-        v.x !== lastAnchor.x || v.y !== lastAnchor.y;
-      const aux = auxSig();
-      if (vvChanged || aux !== lastAux) {
-        applyAnchor(v);
-        lastAnchor = v; lastAux = aux;
-        state.anchor = v; state.anchored = true;
-        state.refreshes++; syncRefresh();
-      } else if (canvasOffFit(rect)) { state.refreshes++; syncRefresh(); }
-    } else {
-      // vv 不可用：P1-4.2 退回路徑（不寫 style，inner 變化才 refresh）
-      const inner = state.inner;
-      if (lastInner && (inner[0] !== lastInner[0] || inner[1] !== lastInner[1])) { state.refreshes++; syncRefresh(); }
-      else if (canvasOffFit(rect)) { state.refreshes++; syncRefresh(); }
-      lastInner = inner;
+    let v = readVvFull();
+    if (!v) v = { w: state.inner[0], h: state.inner[1], x: 0, y: 0 };
+    state.vv = [v.w, v.h];
+    const angle = readAngle();
+    let mode = 'native', deg = 0;
+    if (v.w < v.h) {
+      if (angle === 90) { mode = 'rotate'; deg = 90; }
+      else if (angle === 270) { mode = 'rotate'; deg = -90; }
+      else mode = 'letterbox';
+    }
+    state.rotate = { mode, deg, angle };
+    syncHint(mode);
+    // mismatch：以 stage AABB 對 vv 矩形為準（兩種模式都成立）；
+    // native/letterbox 時 stage AABB 即 #game AABB，與 4.3 定義等價。
+    const sr = stageRect();
+    state.rect = [sr.width, sr.height]; state.rectFull = sr;
+    const off = Math.abs(sr.left - v.x) > 2 || Math.abs(sr.top - v.y) > 2 ||
+      Math.abs(sr.width - v.w) > 2 || Math.abs(sr.height - v.h) > 2;
+    if (off) state.mismatchSamples++;
+    const sig = [v.w, v.h, v.x, v.y, mode, deg].join('|');
+    setRotatePatch(mode === 'rotate');
+    if (sig !== lastSig) {
+      const box = applyStage(v, mode, deg);
+      rotateDeg = deg;
+      lastSig = sig;
+      state.anchor = box; state.anchored = true;
+      state.refreshes++; syncRefresh();
+      // transform 套用後 Phaser 的 canvasBounds 需在下一幀重讀（refresh 已呼叫，
+      // 再補一發 rAF 後的 syncRefresh 保險，與 P1-3.1 boot settle 同理）
+      requestAnimationFrame(() => { state.refreshes++; syncRefresh(); });
     }
   };
   let timer = null;
