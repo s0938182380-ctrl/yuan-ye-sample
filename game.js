@@ -1,4 +1,15 @@
-/* 《原野新章》G1 可玩小樣張 v4（邊界／主角標記／多點觸控／創角流程）
+/* 《原野新章》P1 第一包（正式單機版骨架：風鈴原野／雙軌經驗／reducer 單一路徑／存檔）
+ * 自 G1 小樣張 v4 長出：v4 全部功能保留（邊界／主角標記／多點觸控／創角流程／手感定案），新增：
+ *  P1-1 風鈴原野場景：廣場南側出口傳送點 → 野外絨團兔成群（同屏 8 隻）游走、風射手遠距開怪。
+ *  P1-2 戰鬥與成長：怪物 HP/受擊/死亡/5 秒重生；擊殺給 Base＋Job 雙軌經驗、逐級升級（特效＋回滿）；
+ *       數值全走 data/*.js 資料表（monster/drop/exp/skills/jobs/quests/maps，掉落 rate_bp 萬分比）。
+ *  P1-3 架構：戰鬥/經驗/掉落/任務結算走「指令→reducer→事件」（core/reducer.js，移植 G0 模式），
+ *       客戶端只呈現；非法指令（超射程/太近/冷卻中/目標已死）拒絕且 state 不變，node 單元測試背書。
+ *  P1-4 創角文案 v1.1（拾壹定稿）：姓名 2–8 可見字元、禁空白/控制/符號、錯誤提示照文案、
+ *       已有存檔按開始先跳覆蓋確認、無「名字已被使用」假錯誤（驗證函數在 index.html）。
+ *       新手任務「第一步，聽風鈴」：萊恩對話（佔位流程）→ 風鈴柱觸發 → 經驗+10/新手藥水×3。
+ *  P1-5 存檔：等級/經驗/金幣/背包/任務進度存 localStorage `yuan-ye-save-v1`（帶 version），重整不丟、獎勵不重領。
+ * v4 沿革（G1 可玩小樣張 v4：邊界／主角標記／多點觸控／創角流程）
  * v4 依六方試玩回報第一包修復＋聖元指示補創角流程，v3 畫面三洞與手感定案原樣保留：
  *  修1 地圖邊界＋鏡頭限制：玩家以格子座標箝制在廣場菱形內（8 方向久走不出界），鏡頭 bounds 貼合世界不露虛空。
  *  修2 主角標記：頭上名牌（創角姓名）＋腳下金色光圈（呼吸脈動）＋被遮擋時半透明＋▼標記（比照魔寵）。
@@ -47,6 +58,145 @@ const POSE_H = { char_front: 106, char_side: 106, char_back: 106, char_shoot_fro
 const AUTOTEST = new URLSearchParams(location.search).has('autotest');
 const testLog = { dmgNumbers: 0, sparks: 0, hits: [], hitstop: 0, shakes: 0, sfx: 0, charges: [] };
 
+// ================= P1：遊戲狀態 store（reducer 單一路徑）＋存檔 =================
+const SAVE_KEY = 'yuan-ye-save-v1';
+const store = {
+  state: null,
+  cmdSeq: 0,
+  dirty: false,
+  nextCmdId(prefix) {
+    return `${prefix}-${Date.now().toString(36)}-${(++this.cmdSeq).toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+  },
+  tickNow() { return Math.floor(performance.now() / 50); }, // reducer tick：50ms 一格（冷卻判定用）
+  dispatch(type, fields = {}) {
+    if (!this.state) return { state: null, events: [], rejected: { reason: 'NO_STATE' } };
+    const cmd = { commandId: this.nextCmdId(type.toLowerCase()), type, tick: this.tickNow(), now: performance.now(), ...fields };
+    const r = window.YY_CORE.reducer(this.state, cmd);
+    this.state = r.state;
+    if (!r.rejected && r.events && r.events.length) this.dirty = true;
+    return r;
+  },
+  // 開機：優先讀存檔；無存檔用 overlay 寫入的 profile 建新 state；autotest 一律全新（確定性）
+  boot() {
+    if (this.state) return this.state;
+    let save = null;
+    if (!AUTOTEST) { try { save = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) { /* 無存檔 */ } }
+    if (save && save.version === 1 && save.state && save.state.player) {
+      this.state = save.state;
+      window.__YY_PROFILE = save.profile || { name: save.state.player.name, gender: save.state.player.gender };
+      return this.state;
+    }
+    const profile = window.__YY_PROFILE || { name: '風射手', gender: 'F' };
+    const seed = (Date.now() % 2147483646) + 1;
+    this.state = window.YY_STATE.createGameState({ seed, name: profile.name, gender: profile.gender || 'F' });
+    this.dirty = true;
+    this.save();
+    return this.state;
+  },
+  save() {
+    if (!this.state) return;
+    try {
+      const profile = window.__YY_PROFILE || { name: this.state.player.name, gender: this.state.player.gender };
+      localStorage.setItem(SAVE_KEY, JSON.stringify({ version: 1, profile, state: this.state, savedAt: Date.now() }));
+      this.dirty = false;
+    } catch (e) { /* 儲存空間不足等：不擋遊戲 */ }
+  },
+  player() { return this.state ? this.state.player : null; }
+};
+window.__YY_STORE = store;
+window.addEventListener('beforeunload', () => store.save());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') store.save(); });
+setInterval(() => { if (store.dirty) store.save(); }, 4000);
+
+// 角色切片幀（v3 骨骼式分件）：抽成共用函數，廣場/野外兩場景共用（邏輯與 v3 原版一致）
+function sliceWalkFor(scene, base) {
+  const src = scene.textures.get(base).getSourceImage();
+  const W = src.width, H = src.height;
+  const legY = Math.round(H * 0.70), midX = Math.round(W * 0.5);
+  const offs = [[0, 0], [-30, 12], [0, 0], [12, -30]];
+  const keys = [];
+  for (let i = 0; i < 4; i++) {
+    const key = `${base}_wf${i}`;
+    if (!scene.textures.exists(key)) {
+      const ct = scene.textures.createCanvas(key, W, H);
+      const c = ct.getContext();
+      c.clearRect(0, 0, W, H);
+      c.drawImage(src, 0, 0, W, legY, 0, 0, W, legY);
+      const [ld, rd] = offs[i];
+      c.drawImage(src, 0, legY, midX, H - legY, 0, legY + ld, midX, H - legY);
+      c.drawImage(src, midX, legY, W - midX, H - legY, midX, legY + rd, W - midX, H - legY);
+      ct.refresh();
+    }
+    keys.push(key);
+  }
+  return keys;
+}
+function sliceIdleFor(scene, base) {
+  const src = scene.textures.get(base).getSourceImage();
+  const W = src.width, H = src.height;
+  const keys = [];
+  [['if0', 0], ['if1', Math.max(4, Math.round(H * 0.009))]].forEach(([suf, dy]) => {
+    const key = `${base}_${suf}`;
+    if (!scene.textures.exists(key)) {
+      const ct = scene.textures.createCanvas(key, W, H);
+      const c = ct.getContext();
+      c.clearRect(0, 0, W, H);
+      c.drawImage(src, 0, 0, W, H, 0, dy, W, H - dy);
+      ct.refresh();
+    }
+    keys.push(key);
+  });
+  return keys;
+}
+function sliceShootFor(scene, base) {
+  const src = scene.textures.get(base).getSourceImage();
+  const W = src.width, H = src.height;
+  const out = {};
+  const a1 = `${base}_a1`;
+  if (!scene.textures.exists(a1)) {
+    const ct = scene.textures.createCanvas(a1, W, H);
+    const c = ct.getContext();
+    c.clearRect(0, 0, W, H);
+    const dw = Math.round(W * 0.97);
+    c.drawImage(src, 0, 0, W, H, Math.round((W - dw) / 2), Math.round(H * 0.006), dw, Math.round(H * 0.994));
+    ct.refresh();
+  }
+  const a2 = `${base}_a2`;
+  if (!scene.textures.exists(a2)) {
+    const ct = scene.textures.createCanvas(a2, W, H);
+    const c = ct.getContext();
+    c.clearRect(0, 0, W, H);
+    c.drawImage(src, 0, 0);
+    ct.refresh();
+  }
+  out.a1 = a1; out.a2 = a2;
+  return out;
+}
+function makeFramesFor(scene) {
+  const walkFrames = {}, idleFrames = {}, shootFrames = {};
+  const walkBases = ['char_front', 'char_side', 'char_back', 'npc_knight', 'npc_healer', 'npc_merchant', 'npc_guard', 'npc_flower'];
+  for (const b of walkBases) {
+    if (scene.textures.exists(b)) { walkFrames[b] = sliceWalkFor(scene, b); idleFrames[b] = sliceIdleFor(scene, b); }
+  }
+  if (scene.textures.exists('char_sit')) idleFrames['char_sit'] = sliceIdleFor(scene, 'char_sit');
+  for (const b of ['char_shoot_side', 'char_shoot_front']) {
+    if (scene.textures.exists(b)) shootFrames[b] = sliceShootFor(scene, b);
+  }
+  return { walkFrames, idleFrames, shootFrames };
+}
+// SRC 測試包（assets_data.js）紋理非同步注入：兩場景共用
+function ensureTextures(scene, done) {
+  if (!window.ASSET_SRC || scene.textures.exists('char_front')) { done(); return; }
+  const entries = Object.entries(window.ASSET_SRC);
+  Promise.all(entries.map(([k, uri]) => new Promise(res => {
+    if (scene.textures.exists(k)) { res(); return; }
+    const img = new Image();
+    img.onload = () => { if (!scene.textures.exists(k)) scene.textures.addImage(k, img); res(); };
+    img.onerror = () => res();
+    img.src = uri;
+  }))).then(done);
+}
+
 class PlazaScene extends Phaser.Scene {
   constructor() { super('plaza'); }
 
@@ -62,27 +212,22 @@ class PlazaScene extends Phaser.Scene {
   }
 
   create() {
-    if (window.ASSET_SRC) {
-      // Phaser Loader 在 file:// 下不收 data URI，改原生 Image 解碼後注入紋理表
-      const entries = Object.entries(window.ASSET_SRC);
-      Promise.all(entries.map(([k, uri]) => new Promise(res => {
-        const img = new Image();
-        img.onload = () => { this.textures.addImage(k, img); res(); };
-        img.onerror = () => res();
-        img.src = uri;
-      }))).then(() => this.initWorld());
-      return;
-    }
-    this.initWorld();
+    // Phaser Loader 在 file:// 下不收 data URI，改原生 Image 解碼後注入紋理表（共用 ensureTextures）
+    ensureTextures(this, () => this.initWorld());
   }
 
   initWorld() {
     // v4 修3：多點觸控——預設指標不足以同時追蹤搖桿＋按鈕，增援 2 指（邊走邊射）
     try { this.input.addPointer(2); } catch (e) { /* 舊環境無多指也照常單指運作 */ }
-    // v4 修5：創角 profile（overlay 寫入 window.__YY_PROFILE／localStorage），未創角預設「風射手」
-    this.profile = window.__YY_PROFILE || null;
-    if (!this.profile) { try { this.profile = JSON.parse(localStorage.getItem('yuan-ye-profile')); } catch (e) { /* 無存檔 */ } }
-    if (!this.profile || !this.profile.name) this.profile = { name: '風射手', gender: 'F' };
+    // P1：狀態一律以 store（reducer state）為準；profile 舊 key 只作遷移來源
+    store.boot();
+    this.profile = window.__YY_PROFILE || { name: store.player().name, gender: store.player().gender };
+    if (!window.__YY_PROFILE) {
+      try {
+        const legacy = JSON.parse(localStorage.getItem('yuan-ye-profile'));
+        if (legacy && legacy.name && !localStorage.getItem(SAVE_KEY)) this.profile = legacy;
+      } catch (e) { /* 無舊存檔 */ }
+    }
     window.addEventListener('yy-profile', e => this.setProfile(e.detail));
     this.makeFxTextures();
     this.makeCharFrames();
@@ -90,6 +235,7 @@ class PlazaScene extends Phaser.Scene {
     this.buildBackdrop();
     this.buildObjects();
     this.buildNPCs();
+    this.buildQuestProps();
     this.buildBunny();
     this.buildPlayer();
     this.buildAtmosphere();
@@ -98,7 +244,7 @@ class PlazaScene extends Phaser.Scene {
     // v4 修1：鏡頭 bounds 貼合世界菱形＋北側遠景帶（舊版四周各露 60–190px 虛空）
     this.cameras.main.setBounds(0, -175, 1420, 920);
     this.cameras.main.startFollow(this.player, true, 0.12, 0.12);
-    window.__G3 = { scene: this, testLog };
+    window.__G3 = { scene: this, testLog, store };
     window.__G2 = window.__G3;
     window.__G1 = window.__G3;
     if (AUTOTEST) runAutotest(this);
@@ -133,85 +279,13 @@ class PlazaScene extends Phaser.Scene {
     g.destroy();
   }
 
-  // ---------- 逐幀動畫：骨骼式分件切片幀（v3 洞1） ----------
-  // 走路幀：基底圖切成「頭身帶（0–70%）＋左腿帶＋右腿帶（70–100%，中線分半）」，
-  // 左右腿帶交替升降（±30/12 原圖 px ≈ 顯示 ±3.7/1.5px）產生邁步——同一張基底圖切片，
-  // 身份/臉/服裝零變形、不閃爍；幀序 0 中立→1 左邁→2 中立→3 右邁，與 bobPhase 步伐同步。
-  sliceWalk(base) {
-    const src = this.textures.get(base).getSourceImage();
-    const W = src.width, H = src.height;
-    const legY = Math.round(H * 0.70), midX = Math.round(W * 0.5);
-    const offs = [[0, 0], [-30, 12], [0, 0], [12, -30]];
-    const keys = [];
-    for (let i = 0; i < 4; i++) {
-      const key = `${base}_wf${i}`;
-      if (!this.textures.exists(key)) {
-        const ct = this.textures.createCanvas(key, W, H);
-        const c = ct.getContext();
-        c.clearRect(0, 0, W, H);
-        c.drawImage(src, 0, 0, W, legY, 0, 0, W, legY);
-        const [ld, rd] = offs[i];
-        c.drawImage(src, 0, legY, midX, H - legY, 0, legY + ld, midX, H - legY);
-        c.drawImage(src, midX, legY, W - midX, H - legY, midX, legY + rd, W - midX, H - legY);
-        ct.refresh();
-      }
-      keys.push(key);
-    }
-    return keys;
-  }
-  // 待機幀：f0 原圖、f1 整圖微下壓 0.9%（呼吸沉降），850ms 交替
-  sliceIdle(base) {
-    const src = this.textures.get(base).getSourceImage();
-    const W = src.width, H = src.height;
-    const keys = [];
-    [['if0', 0], ['if1', Math.max(4, Math.round(H * 0.009))]].forEach(([suf, dy]) => {
-      const key = `${base}_${suf}`;
-      if (!this.textures.exists(key)) {
-        const ct = this.textures.createCanvas(key, W, H);
-        const c = ct.getContext();
-        c.clearRect(0, 0, W, H);
-        c.drawImage(src, 0, 0, W, H, 0, dy, W, H - dy);
-        ct.refresh();
-      }
-      keys.push(key);
-    });
-    return keys;
-  }
-  // 攻擊幀：a1 半拉（整圖微壓縮 97%＋下沉）、a2 滿弓（原圖複本，蓄力頂點）
-  sliceShoot(base) {
-    const src = this.textures.get(base).getSourceImage();
-    const W = src.width, H = src.height;
-    const out = {};
-    const a1 = `${base}_a1`;
-    if (!this.textures.exists(a1)) {
-      const ct = this.textures.createCanvas(a1, W, H);
-      const c = ct.getContext();
-      c.clearRect(0, 0, W, H);
-      const dw = Math.round(W * 0.97);
-      c.drawImage(src, 0, 0, W, H, Math.round((W - dw) / 2), Math.round(H * 0.006), dw, Math.round(H * 0.994));
-      ct.refresh();
-    }
-    const a2 = `${base}_a2`;
-    if (!this.textures.exists(a2)) {
-      const ct = this.textures.createCanvas(a2, W, H);
-      const c = ct.getContext();
-      c.clearRect(0, 0, W, H);
-      c.drawImage(src, 0, 0);
-      ct.refresh();
-    }
-    out.a1 = a1; out.a2 = a2;
-    return out;
-  }
+  // ---------- 逐幀動畫：骨骼式分件切片幀（v3 洞1；P1 抽為檔頭共用函數，兩場景共用） ----------
+  sliceWalk(base) { return sliceWalkFor(this, base); }
+  sliceIdle(base) { return sliceIdleFor(this, base); }
+  sliceShoot(base) { return sliceShootFor(this, base); }
   makeCharFrames() {
-    this.walkFrames = {}; this.idleFrames = {}; this.shootFrames = {};
-    const walkBases = ['char_front', 'char_side', 'char_back', 'npc_knight', 'npc_healer', 'npc_merchant', 'npc_guard', 'npc_flower'];
-    for (const b of walkBases) {
-      if (this.textures.exists(b)) { this.walkFrames[b] = this.sliceWalk(b); this.idleFrames[b] = this.sliceIdle(b); }
-    }
-    if (this.textures.exists('char_sit')) this.idleFrames['char_sit'] = this.sliceIdle('char_sit');
-    for (const b of ['char_shoot_side', 'char_shoot_front']) {
-      if (this.textures.exists(b)) this.shootFrames[b] = this.sliceShoot(b);
-    }
+    const f = makeFramesFor(this);
+    this.walkFrames = f.walkFrames; this.idleFrames = f.idleFrames; this.shootFrames = f.shootFrames;
   }
 
   // ---------- 地面：AI 紋理菱形磚（石板廣場／十字土路／西側靶場土場／草地） ----------
@@ -448,7 +522,9 @@ class PlazaScene extends Phaser.Scene {
 
   // ---------- 玩家（容器＋圖）：速度曲線/浮動/轉向緩動（v2 定案手感，v3 不動） ----------
   buildPlayer() {
-    const px = isoX(12, 12), py = isoY(12, 12) + 10;
+    // P1：出生點讀 reducer state（存檔續玩回到原場景位置；不在廣場時用廣場出生點）
+    const sp = store.player() && store.player().pos.scene === 'plaza' ? store.player().pos : { gx: 12, gy: 12 };
+    const px = isoX(sp.gx, sp.gy), py = isoY(sp.gx, sp.gy) + 10;
     this.pShadow = this.add.image(px, py - 2, 'softshadow').setDisplaySize(54, 12);
     const spr = this.add.image(0, 0, 'char_front').setOrigin(0.5, 1);
     this.player = this.add.container(px, py, [spr]);
@@ -475,13 +551,23 @@ class PlazaScene extends Phaser.Scene {
     this.chargeArrow = this.add.image(0, 0, 'arrow').setAlpha(0).setDepth(9997).setVisible(false);
   }
 
-  // v4 修5：創角完成/重新創角後由 overlay 事件呼叫，即時換名牌與狀態面板姓名
+  // v4 修5／P1：創角完成/重新創角後由 overlay 事件呼叫；新名字＝新角色 → 重置 reducer state 並存檔
   setProfile(p) {
     if (!p || !p.name) return;
     this.profile = { name: p.name, gender: p.gender || 'F' };
     window.__YY_PROFILE = this.profile;
+    if (store.state && store.player().name !== p.name) {
+      store.state = window.YY_STATE.createGameState({
+        seed: (Date.now() % 2147483646) + 1, name: p.name, gender: p.gender || 'F'
+      });
+      store.save();
+      if (this.player) {
+        this.player.setPosition(isoX(12, 12), isoY(12, 12) + 10);
+        this.player.hp = store.player().hp; this.player.sp = store.player().sp;
+      }
+    }
     if (this.playerLabel) this.playerLabel.setText(this.profile.name);
-    if (this.nameText) this.nameText.setText(this.profile.name + '  Lv.12');
+    this.refreshStatusUI();
   }
 
   setPose(kind) {
@@ -592,17 +678,22 @@ class PlazaScene extends Phaser.Scene {
       gr.lineStyle(1.5, 0xB08968, 0.9); gr.strokeRoundedRect(x, y, w, h, 8);
       ui.add(gr); return gr;
     };
-    panel(10, 10, 218, 58);
+    panel(10, 10, 240, 96);
     const face = this.add.circle(38, 39, 19, 0xE8DAC8).setStrokeStyle(2, 0xC49A6C);
     const hair = this.add.arc(38, 32, 19, 180, 360, false, 0xC49A6C);
     ui.add([face, hair]);
-    this.nameText = this.add.text(64, 16, this.profile.name + '  Lv.12', { fontFamily: 'sans-serif', fontSize: '13px', color: '#5A4A5A', fontStyle: 'bold' });
+    this.nameText = this.add.text(64, 16, this.profile.name, { fontFamily: 'sans-serif', fontSize: '13px', color: '#5A4A5A', fontStyle: 'bold' });
     ui.add(this.nameText);
     this.hpBar = this.add.graphics(); this.spBar = this.add.graphics(); ui.add([this.hpBar, this.spBar]);
     this.hpText = this.add.text(64, 32, '', { fontFamily: 'sans-serif', fontSize: '11px', color: '#7A5A5A' });
     this.spText = this.add.text(64, 48, '', { fontFamily: 'sans-serif', fontSize: '11px', color: '#5A6A8A' });
     ui.add([this.hpText, this.spText]);
+    // P1：雙軌經驗＋金幣/背包摘要（數字一律讀 reducer state）
+    this.expText = this.add.text(64, 65, '', { fontFamily: 'sans-serif', fontSize: '10px', color: '#8A6D1F' });
+    this.goldText = this.add.text(64, 79, '', { fontFamily: 'sans-serif', fontSize: '10px', color: '#7A6A4A' });
+    ui.add([this.expText, this.goldText]);
     this.drawBars();
+    this.refreshStatusUI();
     const bw = 6 * 46 + 10;
     panel(this.scale.width / 2 - bw / 2, this.scale.height - 58, bw, 48);
     const icons = ['🏹', '🧪', '💧', '🥾', '⭐', '🎒'];
@@ -618,12 +709,19 @@ class PlazaScene extends Phaser.Scene {
     }
     panel(this.scale.width - 142, 10, 132, 100);
     ui.add(this.add.text(this.scale.width - 76, 16, '新章城・廣場', { fontFamily: 'sans-serif', fontSize: '11px', color: '#5A4A5A' }).setOrigin(0.5, 0));
+    // P1：任務追蹤（小地圖下方）
+    panel(this.scale.width - 142, 116, 132, 58);
+    this.questText = this.add.text(this.scale.width - 136, 121, '', {
+      fontFamily: 'sans-serif', fontSize: '11px', color: '#5A4A5A',
+      wordWrap: { width: 122 }, lineSpacing: 3
+    });
+    ui.add(this.questText);
     this.minimap = this.add.graphics(); ui.add(this.minimap);
-    ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭（放開擊發） ・ C 坐下 ・ H 受擊測試', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
+    ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭（放開擊發） ・ C 坐下 ・ 南側傳送點 → 風鈴原野', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    // v4 修4：畫面內版本號常駐（吉兒要求防混版），小字低調、置 FPS 上方
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'v4', { fontFamily: 'monospace', fontSize: '10px', color: 'rgba(255,255,255,0.75)' }).setOrigin(1, 0);
+    // v4 修4：畫面內版本號常駐（吉兒要求防混版），小字低調、置 FPS 上方；P1 起版號改 P1-1
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-1', { fontFamily: 'monospace', fontSize: '10px', color: 'rgba(255,255,255,0.75)' }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildTouchControls(ui);
   }
@@ -639,6 +737,146 @@ class PlazaScene extends Phaser.Scene {
     this.spBar.fillStyle(0x93B8E8, 1); this.spBar.fillRoundedRect(64, 49, spW, 9, 4);
     this.hpText.setText(`HP ${Math.ceil(this.player.hp)}/${this.player.maxHp}`);
     this.spText.setText(`SP ${Math.ceil(this.player.sp)}/${this.player.maxSp}`);
+  }
+
+  // P1：狀態面板文字一律讀 reducer state（等級/雙軌經驗/金幣/背包/任務進度）
+  refreshStatusUI() {
+    const pl = store.player();
+    if (!pl) return;
+    const EXP = window.YY_TABLES.exp;
+    if (this.nameText) this.nameText.setText(`${pl.name}  Base Lv.${pl.baseLevel} / Job Lv.${pl.jobLevel}`);
+    if (this.expText) {
+      const bn = EXP[pl.baseLevel] ? EXP[pl.baseLevel].baseNext : '—';
+      const jn = EXP[pl.jobLevel] ? EXP[pl.jobLevel].jobNext : '—';
+      this.expText.setText(`Base 經驗 ${pl.baseExp}/${bn} ・ Job 經驗 ${pl.jobExp}/${jn}`);
+    }
+    if (this.goldText) {
+      const inv = pl.inventory;
+      this.goldText.setText(`金幣 ${pl.gold} ・ 絨毛球 ×${inv.fluff_ball || 0} ・ 新手藥水 ×${inv.potion_red || 0}`);
+    }
+    if (this.questText) {
+      const q = pl.quests.windbell;
+      this.questText.setText(q === 'done' ? '任務完成 ✓\n第一步，聽風鈴\n→ 去風鈴原野狩獵絨團兔'
+        : q === 'active' ? '任務：第一步，聽風鈴\n前往風鈴柱 0/1'
+        : '任務：找見習騎士・萊恩聊聊（廣場東北）');
+    }
+  }
+
+  // ---------- P1：出口傳送點＋風鈴柱（任務觸發點） ----------
+  buildQuestProps() {
+    // 出口傳送點：廣場南側邊緣 (12.5, 16.55)——發光圓陣＋告示（照路易 #1188：出口錨點要明確）
+    const px = isoX(12.5, 16.55), py = isoY(12.5, 16.55);
+    this.portalPos = { gx: 12.5, gy: 16.55, x: px, y: py };
+    const pg = this.add.graphics().setDepth(py + 2);
+    pg.lineStyle(3, 0x7FD4FF, 0.95); pg.strokeEllipse(px, py, 92, 42);
+    pg.lineStyle(1.5, 0xBFEAFF, 0.8); pg.strokeEllipse(px, py, 64, 28);
+    pg.fillStyle(0x7FD4FF, 0.16); pg.fillEllipse(px, py, 92, 42);
+    this.portalGlow = pg;
+    const pl2 = this.add.text(px, py - 44, '往風鈴原野', {
+      fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#EAF7FF',
+      backgroundColor: 'rgba(50,80,110,0.65)', padding: { x: 6, y: 2 }
+    }).setOrigin(0.5, 1).setDepth(py + 4);
+    this.tweens.add({ targets: pl2, y: py - 48, duration: 1200, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+    // 風鈴柱：廣場東側邊 (18.6, 8.2)——燈柱代柱身（程序素材佔位）＋金色鈴鐺＋名牌
+    const q = window.YY_TABLES.quests.windbell;
+    const wx = isoX(q.trigger.gx, q.trigger.gy), wy = isoY(q.trigger.gx, q.trigger.gy) + 14;
+    this.windbellPos = { gx: q.trigger.gx, gy: q.trigger.gy, x: wx, y: wy };
+    this.add.image(wx, wy - 3, 'softshadow').setDepth(wy - 2).setDisplaySize(54, 11).setAlpha(0.8);
+    const pole = this.add.image(wx, wy, 'prop_lamp').setOrigin(0.5, 1).setDepth(wy);
+    pole.setScale(96 / pole.height);
+    const bells = this.add.graphics().setDepth(wy + 2);
+    bells.fillStyle(0xFFD76A, 1);
+    bells.fillCircle(wx - 10, wy - 84, 6); bells.fillCircle(wx + 2, wy - 92, 7); bells.fillCircle(wx + 13, wy - 82, 5);
+    bells.lineStyle(1.5, 0xB08968, 1);
+    bells.lineBetween(wx - 10, wy - 96, wx - 10, wy - 90); bells.lineBetween(wx + 2, wy - 104, wx + 2, wy - 99); bells.lineBetween(wx + 13, wy - 94, wx + 13, wy - 87);
+    this.add.text(wx, wy - 118, '風鈴柱', {
+      fontFamily: 'sans-serif', fontSize: '11px', color: '#FFF9EE',
+      backgroundColor: 'rgba(70,58,90,0.55)', padding: { x: 5, y: 2 }
+    }).setOrigin(0.5, 1).setDepth(wy + 4);
+    // 任務進行中才顯示的導引光圈（跟著任務走）
+    this.questRing = this.add.ellipse(wx, wy - 2, 74, 27, 0xFFD76A, 0.12)
+      .setStrokeStyle(2.5, 0xFFD76A, 0.9).setDepth(wy - 0.5).setVisible(false);
+    this.obstacles.push({ x: wx, y: wy - 6, r: 10 });
+    this.transitionCd = 0;
+    this.moveSyncT = 0;
+  }
+
+  // ---------- P1：對話框（佔位流程；文案照拾壹 #1187 要點） ----------
+  buildDialogue() {
+    const W = this.scale.width, H = this.scale.height;
+    const c = this.add.container(0, 0).setScrollFactor(0).setDepth(10050).setVisible(false);
+    const bg = this.add.graphics();
+    bg.fillStyle(0xFFF9EE, 0.94); bg.fillRoundedRect(W / 2 - 320, H - 168, 640, 92, 10);
+    bg.lineStyle(2, 0xB08968, 1); bg.strokeRoundedRect(W / 2 - 320, H - 168, 640, 92, 10);
+    this.dlgName = this.add.text(W / 2 - 300, H - 158, '', { fontFamily: 'sans-serif', fontSize: '13px', fontStyle: 'bold', color: '#B08968' });
+    this.dlgText = this.add.text(W / 2 - 300, H - 136, '', {
+      fontFamily: 'sans-serif', fontSize: '15px', color: '#5A4A5A', wordWrap: { width: 600 }, lineSpacing: 5
+    });
+    const hint = this.add.text(W / 2 + 296, H - 92, '點擊 / J 繼續 ▶', { fontFamily: 'sans-serif', fontSize: '11px', color: '#8A7A6A' }).setOrigin(1, 0);
+    c.add([bg, this.dlgName, this.dlgText, hint]);
+    bg.setInteractive(new Phaser.Geom.Rectangle(W / 2 - 320, H - 168, 640, 92), Phaser.Geom.Rectangle.Contains);
+    bg.on('pointerdown', () => this.advanceDialogue());
+    this.dlgBox = c;
+    this.dialogue = null;
+  }
+  startDialogue(name, lines, onDone) {
+    if (!this.dlgBox) this.buildDialogue();
+    this.dialogue = { name, lines, idx: 0, onDone };
+    this.dlgBox.setVisible(true);
+    this.dlgName.setText(name);
+    this.dlgText.setText(lines[0]);
+    if (this.charge) { this.charge = null; this.chargeGfx.clear(); this.hideChargeArrow(); }
+    this.player.vx = 0; this.player.vy = 0;
+  }
+  advanceDialogue() {
+    if (!this.dialogue) return;
+    this.dialogue.idx++;
+    if (this.dialogue.idx >= this.dialogue.lines.length) {
+      const cb = this.dialogue.onDone;
+      this.dialogue = null;
+      this.dlgBox.setVisible(false);
+      if (cb) cb();
+    } else {
+      this.dlgText.setText(this.dialogue.lines[this.dialogue.idx]);
+    }
+  }
+  // 萊恩引導對話 → 接任務（reducer QUEST_ACCEPT）
+  startGuideDialogue() {
+    this.startDialogue('見習騎士・萊恩', [
+      '嘿，新面孔！我是萊恩，見習騎士。看你一臉剛睡醒，先別急著跑遠。',
+      '移動很簡單：長按 WASD 或方向鍵就會走，短點只會挪一小步。手機就推左邊搖桿。',
+      '看到廣場邊的風鈴柱了嗎？走到它旁邊，聽它響一聲，我就知道你會走路了。'
+    ], () => {
+      const r = store.dispatch('QUEST_ACCEPT', { questId: 'windbell' });
+      if (!r.rejected) { store.save(); this.refreshStatusUI(); }
+    });
+  }
+  // 走到風鈴柱：送 QUEST_TRIGGER，成功 → 領獎＋完成演出
+  tryCompleteWindbell() {
+    const r = store.dispatch('QUEST_TRIGGER', { questId: 'windbell' });
+    if (r.rejected) return;
+    const done = r.events.find(e => e.type === 'QUEST_COMPLETED');
+    if (done) {
+      const c = store.dispatch('CLAIM_REWARD', { rewardId: done.rewardId });
+      store.save();
+      this.sfxHit(true);
+      this.spawnSparks(this.windbellPos.x, this.windbellPos.y - 80, 12, 0xFFD76A);
+      this.startDialogue('任務完成', [
+        '聽到了吧？那是新章城跟你打招呼。接下來去找賣花女孩・小葵，她正缺人手呢。',
+        '獲得 經驗值 +10、新手藥水 ×3'
+      ], () => this.refreshStatusUI());
+      this.refreshStatusUI();
+      if (AUTOTEST) testLog.questDone = (testLog.questDone || 0) + 1;
+      return c;
+    }
+  }
+  // 出口傳送：送 ENTER_MAP 後換場景（autotest 不自動觸發，改呼叫 enterField()）
+  enterField() {
+    const r = store.dispatch('ENTER_MAP', { scene: 'windbell_field' });
+    if (r.rejected) return false;
+    store.save();
+    this.scene.start('field');
+    return true;
   }
 
   drawMinimap() {
@@ -692,7 +930,7 @@ class PlazaScene extends Phaser.Scene {
 
   bindInput() {
     this.keys = this.input.keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,J,C,H,SPACE');
-    this.input.keyboard.on('keydown-J', () => { this.ensureAudio(); this.startCharge(); });
+    this.input.keyboard.on('keydown-J', () => { if (this.dialogue) { this.advanceDialogue(); return; } this.ensureAudio(); this.startCharge(); });
     this.input.keyboard.on('keyup-J', () => this.releaseShot());
     this.input.keyboard.on('keydown-SPACE', () => { this.ensureAudio(); this.startCharge(); });
     this.input.keyboard.on('keyup-SPACE', () => this.releaseShot());
@@ -838,6 +1076,7 @@ class PlazaScene extends Phaser.Scene {
       if (k.S.isDown || k.DOWN.isDown) iy += 1;
       if (this.joy.active && (Math.abs(this.joy.dx) > 0.25 || Math.abs(this.joy.dy) > 0.25)) { ix = this.joy.dx; iy = this.joy.dy; }
       if (this.testInput) { ix = this.testInput[0]; iy = this.testInput[1]; }
+      if (this.dialogue) { ix = 0; iy = 0; } // P1：對話中鎖移動（佔位流程）
       const ilen = Math.hypot(ix, iy);
       const canMove = p.state !== 'sit' && p.state !== 'hurt' && p.state !== 'shoot';
       const speedMul = p.state === 'charge' ? 0.35 : 1;
@@ -969,6 +1208,41 @@ class PlazaScene extends Phaser.Scene {
       this.arrows = this.arrows.filter(a => !a.dead);
       // SP 緩回
       if (p.sp < p.maxSp) { p.sp = Math.min(p.maxSp, p.sp + dt * 4); if ((time & 15) === 0) this.drawBars(); }
+      // ---- P1：位置同步進 reducer（MOVE 節流 200ms）＋任務/傳送觸發判定（格子座標）
+      this.moveSyncT += delta;
+      const [pgx, pgy] = worldToGrid(p.x, p.y);
+      if (this.moveSyncT > 200) {
+        this.moveSyncT = 0;
+        const lp = store.player();
+        if (lp && lp.pos.scene === 'plaza' && (Math.abs(lp.pos.gx - pgx) > 0.05 || Math.abs(lp.pos.gy - pgy) > 0.05)) {
+          store.dispatch('MOVE', { scene: 'plaza', gx: Math.round(pgx * 100) / 100, gy: Math.round(pgy * 100) / 100 });
+        }
+      }
+      const pl = store.player();
+      if (pl && !this.dialogue) {
+        // 萊恩引導：靠近且任務未接 → 開對話（autotest 不自動觸發，避免干擾移動測試；⑪ 改直接呼叫 startGuideDialogue）
+        if (!AUTOTEST && pl.quests.windbell === 'not_started' && this.npcKnight) {
+          const [kgx, kgy] = worldToGrid(this.npcKnight.x, this.npcKnight.y - 14);
+          if (Math.max(Math.abs(pgx - kgx), Math.abs(pgy - kgy)) < 1.2) this.startGuideDialogue();
+        }
+        // 風鈴柱：任務進行中且進觸發半徑 → 完成
+        if (pl.quests.windbell === 'active' && this.windbellPos) {
+          const q = window.YY_TABLES.quests.windbell;
+          if (Math.max(Math.abs(pgx - q.trigger.gx), Math.abs(pgy - q.trigger.gy)) <= q.trigger.radius) this.tryCompleteWindbell();
+        }
+        // 出口傳送點（autotest 不自動觸發，避免干擾 v4 邊界測試；改走 enterField()）
+        if (!AUTOTEST && this.portalPos && time > this.transitionCd) {
+          if (Math.max(Math.abs(pgx - this.portalPos.gx), Math.abs(pgy - this.portalPos.gy)) < 0.9) {
+            this.transitionCd = time + 3000;
+            this.enterField();
+          }
+        }
+      }
+      if (this.questRing) {
+        const active = pl && pl.quests.windbell === 'active';
+        this.questRing.setVisible(!!active);
+        if (active) this.questRing.setAlpha(0.65 + 0.35 * Math.sin(time / 260));
+      }
     }
     // 深度/影子（凍結時也維持）
     p.setDepth(p.y);
@@ -997,7 +1271,717 @@ class PlazaScene extends Phaser.Scene {
       jg.lineStyle(2, 0xFFFFFF, 0.7); jg.strokeCircle(this.joy.bx, this.joy.by, 58);
       jg.fillStyle(0xFFF9EE, 0.75); jg.fillCircle(this.joy.bx + this.joy.dx * 38, this.joy.by + this.joy.dy * 38, 26);
     }
-    if (time - (this.mmT || 0) > 200) { this.mmT = time; this.drawMinimap(); this.fpsText.setText(Math.round(this.game.loop.actualFps) + ' fps'); }
+    if (time - (this.mmT || 0) > 200) { this.mmT = time; this.drawMinimap(); this.fpsText.setText(Math.round(this.game.loop.actualFps) + ' fps'); this.refreshStatusUI(); }
+  }
+}
+
+// ================= P1：風鈴原野場景（打怪/雙軌經驗/reducer 結算） =================
+const FIELD_W = 28, FIELD_H = 20, FIELD_OX = 660, FIELD_OY = 56;
+class FieldScene extends Phaser.Scene {
+  constructor() { super('field'); }
+
+  preload() {
+    if (window.ASSET_SRC) return;
+    ['tile_stone0', 'tile_stone1', 'tile_grass0', 'tile_grass1', 'tile_grass2', 'tile_dirt0', 'tile_dirt1',
+     'fountain', 'tree', 'house', 'stall', 'stall_blue', 'stall_yellow', 'tower', 'church', 'target', 'bunny',
+     'char_front', 'char_side', 'char_back', 'char_shoot_front', 'char_shoot_side', 'char_sit',
+     'npc_knight', 'npc_healer', 'npc_merchant', 'npc_guard', 'npc_flower',
+     'prop_lamp', 'prop_flowers', 'prop_crates', 'prop_fence', 'prop_sign', 'prop_bush', 'backdrop_far'
+    ].forEach(k => this.load.image(k, 'assets/' + k + '.png'));
+  }
+
+  create() { ensureTextures(this, () => this.initWorld()); }
+
+  fisoX(gx, gy) { return (gx - gy) * (TILE_W / 2) + FIELD_OX; }
+  fisoY(gx, gy) { return (gx + gy) * (TILE_H / 2) + FIELD_OY; }
+  fWorldToGrid(x, y) {
+    const a = (x - FIELD_OX) / (TILE_W / 2), b = (y - FIELD_OY) / (TILE_H / 2);
+    return [(a + b) / 2, (b - a) / 2];
+  }
+
+  initWorld() {
+    try { this.input.addPointer(2); } catch (e) { /* 單指環境照常 */ }
+    store.boot();
+    this.profile = window.__YY_PROFILE || { name: store.player().name, gender: store.player().gender };
+    const frames = makeFramesFor(this);
+    this.walkFrames = frames.walkFrames; this.idleFrames = frames.idleFrames; this.shootFrames = frames.shootFrames;
+    this.makeFxTexturesF();
+    this.buildFieldGround();
+    this.buildFieldDecor();
+    this.buildFieldPlayer();
+    this.buildFieldMonsters();
+    this.buildFieldUI();
+    this.bindFieldInput();
+    this.cameras.main.setBounds(-60, -185, 1720, 1080);
+    this.cameras.main.startFollow(this.player, true, 0.12, 0.12);
+    this.transitionCd = 0;
+    this.moveSyncT = 0;
+    // 怪物重生：每秒送 RESPAWN（now 由指令帶入，reducer 保持確定性）
+    this.time.addEvent({
+      delay: 1000, loop: true, callback: () => {
+        const r = store.dispatch('RESPAWN', {});
+        for (const ev of r.events || []) if (ev.type === 'MONSTER_RESPAWNED') this.onMonsterRespawn(ev.targetId);
+      }
+    });
+    window.__G3 = { scene: this, testLog, store };
+    window.__FIELD = this;
+  }
+
+  makeFxTexturesF() {
+    if (this.textures.exists('softshadow')) return; // 廣場已生成過程式紋理（全域共用）
+    const g = this.make.graphics({ x: 0, y: 0 }, false);
+    g.clear(); g.fillStyle(0x5A5AA0, 0.38); g.fillEllipse(32, 10, 62, 19); g.generateTexture('softshadow', 64, 20);
+    g.clear(); g.fillStyle(0xFFFFFF, 1); g.fillCircle(4, 4, 4); g.generateTexture('dot', 8, 8);
+    g.clear(); g.fillStyle(0xFFE9A8, 1);
+    g.fillPoints([{ x: 16, y: 0 }, { x: 20, y: 12 }, { x: 32, y: 16 }, { x: 20, y: 20 }, { x: 16, y: 32 }, { x: 12, y: 20 }, { x: 0, y: 16 }, { x: 12, y: 12 }], true);
+    g.fillStyle(0xFFF7D6, 1); g.fillCircle(16, 16, 5);
+    g.generateTexture('spark', 32, 32);
+    g.clear(); g.lineStyle(3, 0xB08968, 1); g.lineBetween(2, 6, 36, 6);
+    g.fillStyle(0xD9D9E4, 1); g.fillTriangle(36, 1, 46, 6, 36, 11);
+    g.fillStyle(0xDFB5B0, 1); g.fillTriangle(2, 6, 10, 0, 12, 6); g.fillTriangle(2, 6, 10, 12, 12, 6);
+    g.generateTexture('arrow', 48, 12);
+    g.destroy();
+  }
+
+  // 地面：草地降飽和（tint）＋入口土路＋傳送點石磚（路易 #1188：地面退後當舞台、出口錨點明確）
+  buildFieldGround() {
+    let seed = 777;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let gy = 0; gy < FIELD_H; gy++) for (let gx = 0; gx < FIELD_W; gx++) {
+      const onPath = gy === 10 || gy === 11 || gx === 3;
+      const nearPortal = Math.abs(gx - 2.2) < 1.6 && Math.abs(gy - 10) < 1.6;
+      let tex, tint = 0xFFFFFF;
+      if (nearPortal) tex = 'tile_stone' + ((gx + gy) % 2);
+      else if (onPath) { tex = 'tile_dirt' + ((gx * 5 + gy) % 2); tint = 0xE8E2D2; }
+      else { tex = ((gx * 7 + gy * 13) % 6 === 0) ? 'tile_grass2' : 'tile_grass' + ((gx + gy) % 2); tint = 0xDCE8CE; } // 降飽和近似（既有素材 tint）
+      const t = this.add.image(this.fisoX(gx, gy), this.fisoY(gx, gy), tex).setDisplaySize(66, 33);
+      t.setDepth(-1000 + gx + gy);
+      if (tint !== 0xFFFFFF) t.setTint(tint);
+    }
+    // 細節層地被
+    const kinds = ['tuft', 'pebble', 'leaf'];
+    for (let i = 0; i < 70; i++) {
+      const gx = Math.floor(rnd() * FIELD_W), gy = Math.floor(rnd() * FIELD_H);
+      const x = this.fisoX(gx, gy) + (rnd() - 0.5) * 40, y = this.fisoY(gx, gy) + (rnd() - 0.5) * 18;
+      if (this.textures.exists(kinds[i % 3])) {
+        const d = this.add.image(x, y, kinds[i % 3]).setDepth(-940 + gx + gy).setAlpha(0.85);
+        d.setScale(0.8 + rnd() * 0.5);
+      }
+    }
+    const bg = this.add.image(820, 104, 'backdrop_far').setOrigin(0.5, 1).setDepth(-2500);
+    bg.setDisplaySize(1760, 265);
+  }
+
+  buildFieldDecor() {
+    this.fObstacles = [];
+    const place = (gx, gy, tex, dispW, opts = {}) => {
+      const x = this.fisoX(gx, gy), y = this.fisoY(gx, gy) + 14;
+      const sh = this.add.image(x, y - 3, 'softshadow').setDepth(y - 2);
+      sh.setDisplaySize(dispW * 0.82, dispW * 0.16); sh.setAlpha(0.8);
+      const o = this.add.image(x, y, tex).setOrigin(0.5, 1).setDepth(y);
+      o.setScale(dispW / o.width);
+      if (opts.r) this.fObstacles.push({ x, y: y - 6, r: opts.r });
+      return o;
+    };
+    for (const [gx, gy] of [[5, 4], [11, 3], [20, 4], [25, 8], [6, 17], [22, 17], [16, 18], [26, 15]]) {
+      place(gx, gy, 'tree', 210, { r: 20 });
+    }
+    place(9, 8, 'prop_bush', 78); place(18, 10, 'prop_bush', 84); place(13, 16, 'prop_bush', 76); place(24, 13, 'prop_bush', 80);
+    place(8, 12, 'prop_flowers', 92); place(17, 6, 'prop_flowers', 88); place(21, 15, 'prop_flowers', 90);
+    place(12, 2.5, 'prop_fence', 108); place(14.2, 2.5, 'prop_fence', 108); place(4, 15.5, 'prop_fence', 108);
+    place(15, 11, 'prop_crates', 78, { r: 26 });
+    // 入口告示：地名錨點
+    place(4.2, 8.6, 'prop_sign', 66);
+    const sx = this.fisoX(4.2, 8.6), sy = this.fisoY(4.2, 8.6);
+    this.add.text(sx, sy - 66, '風鈴原野', {
+      fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#FFF9EE',
+      backgroundColor: 'rgba(70,58,90,0.6)', padding: { x: 6, y: 2 }
+    }).setOrigin(0.5, 1).setDepth(sy + 4);
+    // 回城傳送點（入口西側）
+    const px = this.fisoX(2.2, 10), py = this.fisoY(2.2, 10);
+    this.portalPos = { gx: 2.2, gy: 10, x: px, y: py };
+    const pg = this.add.graphics().setDepth(py + 2);
+    pg.lineStyle(3, 0x7FD4FF, 0.95); pg.strokeEllipse(px, py, 92, 42);
+    pg.lineStyle(1.5, 0xBFEAFF, 0.8); pg.strokeEllipse(px, py, 64, 28);
+    pg.fillStyle(0x7FD4FF, 0.16); pg.fillEllipse(px, py, 92, 42);
+    this.add.text(px, py - 44, '回新章城', {
+      fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#EAF7FF',
+      backgroundColor: 'rgba(50,80,110,0.65)', padding: { x: 6, y: 2 }
+    }).setOrigin(0.5, 1).setDepth(py + 4);
+  }
+
+  buildFieldPlayer() {
+    const sp = store.player().pos.scene === 'windbell_field' ? store.player().pos : { gx: 3, gy: 10 };
+    const px = this.fisoX(sp.gx, sp.gy), py = this.fisoY(sp.gx, sp.gy) + 10;
+    this.pShadow = this.add.image(px, py - 2, 'softshadow').setDisplaySize(54, 12);
+    const spr = this.add.image(0, 0, 'char_front').setOrigin(0.5, 1);
+    this.player = this.add.container(px, py, [spr]);
+    this.player.sprite = spr;
+    const pl = store.player();
+    this.player.dir = 'S'; this.player.state = 'idle';
+    this.player.hp = pl.hp; this.player.maxHp = pl.maxHp; this.player.sp = pl.sp; this.player.maxSp = pl.maxSp;
+    this.player.vx = 0; this.player.vy = 0; this.player.bobPhase = 0; this.player.lean = 0; this.player.stepSide = 1;
+    this.setPoseF('idle');
+    this.shootCd = 0; this.arrows = []; this.charge = null; this.freezeUntil = 0;
+    this.playerRing = this.add.ellipse(px, py - 2, 58, 21, 0xFFD76A, 0.13).setStrokeStyle(2.5, 0xFFD76A, 0.9);
+    this.playerLabel = this.add.text(px, py - 146, pl.name, {
+      fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#FFF6D8',
+      backgroundColor: 'rgba(70,58,90,0.62)', padding: { x: 6, y: 2 }
+    }).setOrigin(0.5, 1).setDepth(py + 4);
+    this.playerMarker = this.add.text(px, py - 168, '▼', {
+      fontFamily: 'sans-serif', fontSize: '14px', fontStyle: 'bold', color: '#FFD76A',
+      stroke: '#5A4A5A', strokeThickness: 3
+    }).setOrigin(0.5, 1).setDepth(py + 5).setVisible(false);
+    this.playerOccluded = false;
+    this.chargeGfx = this.add.graphics().setDepth(9998);
+    this.chargeArrow = this.add.image(0, 0, 'arrow').setAlpha(0).setDepth(9997).setVisible(false);
+  }
+
+  setPoseF(kind) {
+    const p = this.player, spr = p.sprite;
+    let key, flip;
+    if (kind === 'sit') { key = 'char_sit'; flip = false; }
+    else { const m = POSE_MAP[kind][p.dir]; key = m[0]; flip = !!m[1]; }
+    if (spr.texture.key !== key) spr.setTexture(key);
+    spr.setFlipX(flip);
+    spr.setScale((POSE_H[key] || 106) / spr.texture.source[0].height);
+    p.poseKind = kind;
+  }
+  applyWalkFrameF() {
+    const p = this.player;
+    const base = POSE_MAP.idle[p.dir][0];
+    const frames = this.walkFrames[base];
+    if (!frames) return;
+    const key = frames[Math.floor(p.bobPhase / (Math.PI / 2)) % 4];
+    const spr = p.sprite;
+    if (spr.texture.key !== key) {
+      spr.setTexture(key);
+      spr.setFlipX(!!POSE_MAP.idle[p.dir][1]);
+      spr.setScale((POSE_H[base] || 106) / spr.texture.source[0].height);
+    }
+  }
+  applyChargeFrameF(r) {
+    const p = this.player, spr = p.sprite;
+    const shootBase = POSE_MAP.shoot[p.dir][0];
+    const fr = this.shootFrames[shootBase];
+    let key, flip = !!POSE_MAP.shoot[p.dir][1];
+    if (!fr) key = shootBase;
+    else if (r < 0.35) { key = POSE_MAP.idle[p.dir][0]; flip = !!POSE_MAP.idle[p.dir][1]; }
+    else if (r < 0.85) key = fr.a1;
+    else key = fr.a2;
+    if (spr.texture.key !== key) {
+      spr.setTexture(key);
+      spr.setScale((POSE_H[shootBase] || 106) / spr.texture.source[0].height);
+    }
+    spr.setFlipX(flip);
+    const v = DIR_VEC[p.dir];
+    const ca = this.chargeArrow;
+    ca.setVisible(true);
+    ca.setPosition(p.x + v[0] * (34 - 8 * r), p.y - 62 + v[1] * 10);
+    ca.setRotation(Math.atan2(v[1], v[0]));
+    ca.setAlpha(0.25 + 0.75 * r);
+    ca.setScale(0.75 + 0.35 * r);
+    ca.setDepth(p.y + 55);
+  }
+  hideChargeArrowF() { if (this.chargeArrow) this.chargeArrow.setVisible(false); }
+
+  // ---------- 音效（同廣場 WebAudio 合成） ----------
+  ensureAudio() {
+    if (this.actx) { if (this.actx.state === 'suspended') this.actx.resume(); return; }
+    try { this.actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { /* 無音訊環境 */ }
+  }
+  tone(f0, f1, dur, type, gain, delay = 0) {
+    if (!this.actx) return;
+    try {
+      const t = this.actx.currentTime + delay;
+      const o = this.actx.createOscillator(), gn = this.actx.createGain();
+      o.type = type; o.frequency.setValueAtTime(f0, t);
+      o.frequency.exponentialRampToValueAtTime(Math.max(f1, 1), t + dur);
+      gn.gain.setValueAtTime(gain, t); gn.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      o.connect(gn).connect(this.actx.destination); o.start(t); o.stop(t + dur + 0.02);
+      testLog.sfx++;
+    } catch (e) { /* ignore */ }
+  }
+  sfxShoot(power) { this.tone(760 + 300 * power, 190, 0.09, 'square', 0.05); }
+  sfxHit(crit) { this.tone(crit ? 1320 : 880, crit ? 990 : 660, 0.14, 'sine', 0.09); if (crit) this.tone(1760, 1320, 0.18, 'sine', 0.07, 0.05); }
+  sfxStep() { this.tone(190 + Math.random() * 60, 120, 0.03, 'triangle', 0.012); }
+  freeze(ms) { this.freezeUntil = Math.max(this.freezeUntil, this.time.now + ms); testLog.hitstop++; }
+  shake(dur, inten) { this.cameras.main.shake(dur, inten); testLog.shakes++; }
+  spawnSparks(x, y, n = 7, tint) {
+    testLog.sparks++;
+    for (let i = 0; i < n; i++) {
+      const s = this.add.image(x, y, 'spark').setScale(0.5 + Math.random() * 0.55).setDepth(y + 80);
+      if (tint) s.setTint(tint);
+      const ang = (i / n) * Math.PI * 2 + Math.random() * 0.5, d = 24 + Math.random() * 22;
+      this.tweens.add({ targets: s, x: x + Math.cos(ang) * d, y: y + Math.sin(ang) * d - 8, alpha: 0, scale: 0.15, duration: 270, onComplete: () => s.destroy() });
+    }
+  }
+  dustPuff(x, y) {
+    const d = this.add.image(x + (Math.random() - 0.5) * 8, y - 2, 'dot').setTint(0xD8C9A8).setAlpha(0.5).setScale(0.8).setDepth(y - 1);
+    this.tweens.add({ targets: d, y: y - 9, scale: 1.7, alpha: 0, duration: 330, onComplete: () => d.destroy() });
+  }
+  dmgNumber(x, y, dmg, crit) {
+    testLog.dmgNumbers++;
+    const txt = this.add.text(x, y, (crit ? '爆擊 ' : '') + dmg, {
+      fontFamily: 'sans-serif', fontStyle: 'bold',
+      fontSize: crit ? '27px' : '19px', color: crit ? '#E2705F' : '#FFF6D8',
+      stroke: '#5A4A5A', strokeThickness: 3
+    }).setOrigin(0.5).setDepth(y + 90);
+    this.tweens.add({ targets: txt, y: y - 46, alpha: 0, duration: 1000, onComplete: () => txt.destroy() });
+  }
+  floatText(x, y, str, color = '#FFF6D8', size = '14px') {
+    const txt = this.add.text(x, y, str, {
+      fontFamily: 'sans-serif', fontStyle: 'bold', fontSize: size, color,
+      stroke: '#5A4A5A', strokeThickness: 3
+    }).setOrigin(0.5).setDepth(y + 95);
+    this.tweens.add({ targets: txt, y: y - 38, alpha: 0, duration: 1300, onComplete: () => txt.destroy() });
+    return txt;
+  }
+
+  // ---------- 怪物（視圖層：游走是呈現，HP/生死以 reducer state 為準） ----------
+  buildFieldMonsters() {
+    this.monsterViews = {};
+    for (const m of Object.values(store.state.monsters)) {
+      const def = window.YY_TABLES.monsters[m.monsterId];
+      const x = this.fisoX(m.gx, m.gy), y = this.fisoY(m.gx, m.gy);
+      const shadow = this.add.image(x, y - 2, 'softshadow').setDisplaySize(58, 12);
+      const spr = this.add.image(0, 0, def.sprite).setOrigin(0.5, 1);
+      spr.setScale(88 / spr.width);
+      const cont = this.add.container(x, y, [spr]);
+      cont.sprite = spr;
+      const label = this.add.text(x, y - 96, `${def.name} Lv.${def.level}`, {
+        fontFamily: 'sans-serif', fontSize: '10px', color: '#FFF9EE',
+        backgroundColor: 'rgba(70,58,90,0.5)', padding: { x: 4, y: 1 }
+      }).setOrigin(0.5, 1).setDepth(y + 4);
+      const bar = this.add.graphics();
+      const view = {
+        instanceId: m.instanceId, monsterId: m.monsterId, container: cont, sprite: spr,
+        shadow, label, bar, homeGx: m.homeGx, homeGy: m.homeGy,
+        viewGx: m.gx, viewGy: m.gy, tx: m.gx, ty: m.gy, wanderT: Math.random() * 1500,
+        hop: Math.random() * 6, bodyY: def.bodyY || 40, dead: !m.alive
+      };
+      cont.setVisible(m.alive); label.setVisible(m.alive); shadow.setVisible(m.alive);
+      this.monsterViews[m.instanceId] = view;
+    }
+  }
+  updateMonsters(dt) {
+    for (const view of Object.values(this.monsterViews)) {
+      const m = store.state.monsters[view.instanceId];
+      if (!m || !m.alive) { view.bar.clear(); continue; }
+      if (!view.container.visible) continue; // 死亡動畫/未復活
+      view.wanderT -= dt * 1000;
+      if (view.wanderT <= 0) {
+        view.wanderT = 1400 + Math.random() * 1800;
+        view.tx = view.homeGx + (Math.random() - 0.5) * 1.8;
+        view.ty = view.homeGy + (Math.random() - 0.5) * 1.8;
+      }
+      const dx = view.tx - view.viewGx, dy = view.ty - view.viewGy, d = Math.hypot(dx, dy);
+      if (d > 0.05) {
+        const step = Math.min(d, 0.55 * dt);
+        view.viewGx += dx / d * step; view.viewGy += dy / d * step;
+        view.sprite.setFlipX(dx < 0);
+        view.hop += dt * 11;
+        view.sprite.y = -Math.abs(Math.sin(view.hop)) * 6;
+      } else view.sprite.y *= 0.8;
+      const x = this.fisoX(view.viewGx, view.viewGy), y = this.fisoY(view.viewGx, view.viewGy);
+      view.container.setPosition(x, y); view.container.setDepth(y);
+      view.shadow.setPosition(x, y - 2).setDepth(y - 1);
+      view.label.setPosition(x, y - 96).setDepth(y + 4);
+      const def = window.YY_TABLES.monsters[view.monsterId];
+      view.bar.clear();
+      if (m.hp < def.maxHp) {
+        view.bar.fillStyle(0x5A4A5A, 0.55); view.bar.fillRect(x - 20, y - 92, 40, 6);
+        view.bar.fillStyle(0x8FCB7E, 1); view.bar.fillRect(x - 19, y - 91, 38 * m.hp / def.maxHp, 4);
+        view.bar.setDepth(y + 50);
+      }
+    }
+  }
+  onMonsterKilled(view) {
+    view.dead = true;
+    view.bar.clear();
+    view.label.setVisible(false);
+    view.sprite.setAlpha(0.75);
+    this.tweens.add({ targets: view.container, rotation: Math.PI / 2, duration: 220 });
+    this.time.delayedCall(600, () => {
+      view.container.setVisible(false); view.shadow.setVisible(false);
+    });
+  }
+  onMonsterRespawn(instanceId) {
+    const view = this.monsterViews[instanceId];
+    if (!view) return;
+    const m = store.state.monsters[instanceId];
+    view.dead = false;
+    view.viewGx = m.gx; view.viewGy = m.gy; view.tx = m.gx; view.ty = m.gy;
+    view.container.setRotation(0); view.container.setVisible(true);
+    view.sprite.setAlpha(1); view.sprite.clearTint();
+    view.shadow.setVisible(true); view.label.setVisible(true);
+  }
+
+  // ---------- 攻擊結算：箭命中 → 送 ATTACK 指令 → 照 events 呈現（客戶端不自算傷害） ----------
+  performAttack(view) {
+    const r = store.dispatch('ATTACK', {
+      skillId: 'wind_shot', targetId: view.instanceId,
+      monsterPos: { gx: Math.round(view.viewGx * 100) / 100, gy: Math.round(view.viewGy * 100) / 100 }
+    });
+    if (r.rejected) {
+      if (r.rejected.reason === 'OUT_OF_RANGE') this.floatText(view.container.x, view.container.y - 100, '太遠了', '#FFFFFF', '13px');
+      else if (r.rejected.reason === 'TOO_CLOSE') this.floatText(view.container.x, view.container.y - 100, '太近了', '#FFFFFF', '13px');
+      else if (r.rejected.reason === 'INSUFFICIENT_RESOURCE') this.floatText(this.player.x, this.player.y - 150, 'SP 不足', '#FFFFFF', '13px');
+      return r;
+    }
+    for (const ev of r.events) {
+      if (ev.type === 'ATTACK_HIT') {
+        testLog.fieldHits = (testLog.fieldHits || 0) + 1;
+        const bx = view.container.x, by = view.container.y - view.bodyY;
+        this.spawnSparks(bx, by, ev.crit ? 10 : 7);
+        this.dmgNumber(bx, by - 14, ev.damage, ev.crit);
+        this.sfxHit(ev.crit);
+        view.sprite.setTint(0xFF9A8A);
+        this.time.delayedCall(120, () => { if (!view.dead) view.sprite.clearTint(); });
+        this.freeze(ev.crit ? 95 : 55);
+        this.shake(70, ev.crit ? 0.0045 : 0.0025);
+        const pl = store.player();
+        this.player.sp = pl.sp; // SP 以 reducer 結算為準
+      } else if (ev.type === 'MONSTER_KILLED') {
+        this.onMonsterKilled(view);
+        const claim = store.dispatch('CLAIM_REWARD', { rewardId: ev.rewardId });
+        this.handleClaimEvents(claim.events, view);
+        store.save();
+      }
+    }
+    this.refreshFieldHUD();
+    return r;
+  }
+  handleClaimEvents(events, view) {
+    for (const ev of events || []) {
+      if (ev.type === 'REWARD_GRANTED') {
+        const x = view ? view.container.x : this.player.x, y = (view ? view.container.y : this.player.y) - 110;
+        this.floatText(x, y, `+${ev.baseExp} Base經驗 / +${ev.jobExp} Job經驗`, '#FFE9A8', '13px');
+        if (ev.gold > 0) this.floatText(x, y + 18, `金幣 +${ev.gold}`, '#FFD76A', '13px');
+        for (const d of ev.drops || []) {
+          const item = window.YY_TABLES.items[d.itemId];
+          this.floatText(x, y + 36, `獲得 ${item ? item.name : d.itemId} ×${d.qty}`, '#D8F3C8', '13px');
+        }
+      } else if (ev.type === 'LEVEL_UP_BASE' || ev.type === 'LEVEL_UP_JOB') {
+        this.levelUpFx(ev.type === 'LEVEL_UP_BASE' ? `Base Lv.${ev.level}` : `Job Lv.${ev.level}`);
+      }
+    }
+  }
+  levelUpFx(label) {
+    const p = this.player;
+    const pl = store.player();
+    p.hp = pl.hp; p.sp = pl.sp; // 升級回滿（reducer 已結算）
+    this.spawnSparks(p.x, p.y - 60, 16, 0xFFD76A);
+    this.spawnSparks(p.x, p.y - 60, 10, 0xBFEAFF);
+    const t = this.add.text(p.x, p.y - 170, 'LEVEL UP!', {
+      fontFamily: 'sans-serif', fontStyle: 'bold', fontSize: '26px', color: '#FFD76A',
+      stroke: '#5A4A5A', strokeThickness: 4
+    }).setOrigin(0.5).setDepth(p.y + 99);
+    const t2 = this.add.text(p.x, p.y - 142, label, {
+      fontFamily: 'sans-serif', fontStyle: 'bold', fontSize: '15px', color: '#FFF6D8',
+      stroke: '#5A4A5A', strokeThickness: 3
+    }).setOrigin(0.5).setDepth(p.y + 99);
+    this.tweens.add({ targets: [t, t2], y: '-=34', alpha: 0, duration: 1500, onComplete: () => { t.destroy(); t2.destroy(); } });
+    this.tone(660, 660, 0.1, 'sine', 0.08); this.tone(880, 880, 0.1, 'sine', 0.08, 0.09); this.tone(1320, 1320, 0.16, 'sine', 0.08, 0.18);
+    if (AUTOTEST) testLog.levelUps = (testLog.levelUps || 0) + 1;
+  }
+
+  // ---------- 蓄力射箭（手感同廣場定案） ----------
+  startChargeF() {
+    const p = this.player;
+    if (this.time.now < this.shootCd || p.state === 'sit' || p.state === 'hurt' || this.charge) return;
+    this.charge = { t: 0, max: 0.65 };
+    p.state = 'charge';
+    this.applyChargeFrameF(0);
+  }
+  releaseShotF() {
+    const p = this.player;
+    if (!this.charge) return;
+    const power = 0.45 + 0.55 * Math.min(1, this.charge.t / this.charge.max);
+    testLog.charges.push(Math.round(power * 100) / 100);
+    this.charge = null; this.chargeGfx.clear(); this.hideChargeArrowF();
+    this.shootCd = this.time.now + 380;
+    p.state = 'shoot';
+    this.setPoseF('shoot');
+    this.spawnArrowF(power);
+    this.sfxShoot(power);
+    this.time.delayedCall(200, () => { if (p.state === 'shoot') { p.state = 'idle'; this.setPoseF('idle'); } });
+  }
+  spawnArrowF(power) {
+    const p = this.player, v = DIR_VEC[p.dir];
+    const speed = 640 + 400 * power;
+    const a = this.add.image(p.x + v[0] * 30, p.y - 62 + v[1] * 10, 'arrow');
+    a.setRotation(Math.atan2(v[1], v[0])).setDepth(p.y + 60).setScale(0.9 + 0.3 * power);
+    a.vx = v[0] * speed; a.vy = v[1] * speed; a.speed = speed; a.dist = 0; a.dead = false; a.power = power; a.trailT = 0;
+    this.arrows.push(a);
+  }
+  toggleSitF() {
+    const p = this.player;
+    if (p.state === 'charge' || p.state === 'shoot' || p.state === 'hurt') return;
+    if (p.state === 'sit') { p.state = 'idle'; this.setPoseF('idle'); }
+    else { p.state = 'sit'; p.vx = 0; p.vy = 0; this.setPoseF('sit'); }
+  }
+
+  // ---------- HUD：雙軌經驗條＋數字（雪兒格式：現量/需求量並列） ----------
+  buildFieldUI() {
+    const ui = this.add.container(0, 0).setScrollFactor(0).setDepth(10000);
+    this.ui = ui;
+    const panel = (x, y, w, h) => {
+      const gr = this.add.graphics();
+      gr.fillStyle(0xFFF9EE, 0.85); gr.fillRoundedRect(x, y, w, h, 8);
+      gr.lineStyle(1.5, 0xB08968, 0.9); gr.strokeRoundedRect(x, y, w, h, 8);
+      ui.add(gr); return gr;
+    };
+    panel(10, 10, 252, 118);
+    const face = this.add.circle(38, 39, 19, 0xE8DAC8).setStrokeStyle(2, 0xC49A6C);
+    const hair = this.add.arc(38, 32, 19, 180, 360, false, 0xC49A6C);
+    ui.add([face, hair]);
+    this.nameText = this.add.text(64, 15, '', { fontFamily: 'sans-serif', fontSize: '13px', color: '#5A4A5A', fontStyle: 'bold' });
+    this.hpBar = this.add.graphics(); this.spBar = this.add.graphics();
+    this.baseBar = this.add.graphics(); this.jobBar = this.add.graphics();
+    this.hpText = this.add.text(64, 31, '', { fontFamily: 'sans-serif', fontSize: '11px', color: '#7A5A5A' });
+    this.spText = this.add.text(64, 47, '', { fontFamily: 'sans-serif', fontSize: '11px', color: '#5A6A8A' });
+    this.baseExpText = this.add.text(64, 63, '', { fontFamily: 'sans-serif', fontSize: '10px', color: '#8A6D1F' });
+    this.jobExpText = this.add.text(64, 79, '', { fontFamily: 'sans-serif', fontSize: '10px', color: '#6A5A8A' });
+    this.goldText = this.add.text(64, 95, '', { fontFamily: 'sans-serif', fontSize: '10px', color: '#7A6A4A' });
+    ui.add([this.nameText, this.hpBar, this.spBar, this.baseBar, this.jobBar, this.hpText, this.spText, this.baseExpText, this.jobExpText, this.goldText]);
+    panel(this.scale.width - 142, 10, 132, 44);
+    ui.add(this.add.text(this.scale.width - 76, 16, '風鈴原野', { fontFamily: 'sans-serif', fontSize: '11px', color: '#5A4A5A' }).setOrigin(0.5, 0));
+    ui.add(this.add.text(this.scale.width - 76, 32, '絨團兔棲息地', { fontFamily: 'sans-serif', fontSize: '10px', color: '#8A7A6A' }).setOrigin(0.5, 0));
+    const bw = 6 * 46 + 10;
+    panel(this.scale.width / 2 - bw / 2, this.scale.height - 58, bw, 48);
+    const icons = ['🏹', '🧪', '💧', '🥾', '⭐', '🎒'];
+    const keys = ['J', '1', '2', '3', '4', '5'];
+    for (let i = 0; i < 6; i++) {
+      const sx = this.scale.width / 2 - bw / 2 + 8 + i * 46;
+      const gr = this.add.graphics();
+      gr.fillStyle(i === 0 ? 0xFFE9A8 : 0xFFFFFF, 0.75); gr.fillRoundedRect(sx, this.scale.height - 52, 40, 36, 6);
+      gr.lineStyle(1.5, 0xB08968, 0.8); gr.strokeRoundedRect(sx, this.scale.height - 52, 40, 36, 6);
+      const t = this.add.text(sx + 20, this.scale.height - 35, icons[i], { fontSize: '19px' }).setOrigin(0.5);
+      const k = this.add.text(sx + 34, this.scale.height - 20, keys[i], { fontFamily: 'sans-serif', fontSize: '9px', color: '#8A7A6A' }).setOrigin(0.5);
+      ui.add([gr, t, k]);
+    }
+    ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 太近/太遠打不到，拉開距離 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
+    this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
+    ui.add(this.fpsText);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-1', { fontFamily: 'monospace', fontSize: '10px', color: 'rgba(255,255,255,0.75)' }).setOrigin(1, 0);
+    ui.add(this.versionText);
+    this.buildFieldTouch(ui);
+    this.refreshFieldHUD();
+  }
+  refreshFieldHUD() {
+    const pl = store.player();
+    if (!pl || !this.nameText) return;
+    const EXP = window.YY_TABLES.exp;
+    const p = this.player;
+    this.nameText.setText(`${pl.name}  Base Lv.${pl.baseLevel} / Job Lv.${pl.jobLevel}`);
+    const bar = (g, x, y, w, ratio, color) => {
+      g.clear();
+      g.fillStyle(0xD8CFBB, 1); g.fillRoundedRect(x, y, w, 8, 4);
+      g.fillStyle(color, 1); g.fillRoundedRect(x, y, Math.max(0, Math.min(w, w * ratio)), 8, 4);
+    };
+    bar(this.hpBar, 64, 32, 176, p.hp / p.maxHp, 0x8FCB7E);
+    bar(this.spBar, 64, 48, 176, p.sp / p.maxSp, 0x93B8E8);
+    const bn = EXP[pl.baseLevel] ? EXP[pl.baseLevel].baseNext : null;
+    const jn = EXP[pl.jobLevel] ? EXP[pl.jobLevel].jobNext : null;
+    bar(this.baseBar, 64, 64, 176, bn ? pl.baseExp / bn : 1, 0xE8B84B);
+    bar(this.jobBar, 64, 80, 176, jn ? pl.jobExp / jn : 1, 0xB49AD6);
+    this.hpText.setText(`HP ${Math.ceil(p.hp)}/${p.maxHp}`);
+    this.spText.setText(`SP ${Math.ceil(p.sp)}/${p.maxSp}`);
+    this.baseExpText.setText(`Base 經驗 ${pl.baseExp}/${bn === null ? 'MAX' : bn}`);
+    this.jobExpText.setText(`Job 經驗 ${pl.jobExp}/${jn === null ? 'MAX' : jn}`);
+    this.goldText.setText(`金幣 ${pl.gold} ・ 絨毛球 ×${pl.inventory.fluff_ball || 0} ・ 新手藥水 ×${pl.inventory.potion_red || 0}`);
+  }
+  buildFieldTouch(ui) {
+    this.joy = { active: false, id: null, bx: 0, by: 0, dx: 0, dy: 0 };
+    this.joyGfx = this.add.graphics().setScrollFactor(0).setDepth(10001); ui.add(this.joyGfx);
+    const W = this.scale.width, H = this.scale.height;
+    const mkBtn = (x, y, r, label, down, up) => {
+      const c = this.add.circle(x, y, r, 0xFFF9EE, 0.82).setStrokeStyle(2, 0xB08968).setScrollFactor(0).setDepth(10001);
+      const t = this.add.text(x, y, label, { fontFamily: 'sans-serif', fontSize: '19px', color: '#5A4A5A', fontStyle: 'bold' }).setOrigin(0.5).setScrollFactor(0).setDepth(10002);
+      c.setInteractive();
+      c.on('pointerdown', () => down());
+      if (up) { c.on('pointerup', () => up()); c.on('pointerout', () => up()); }
+      ui.add([c, t]); return c;
+    };
+    mkBtn(W - 76, H - 118, 44, '射', () => { this.ensureAudio(); this.startChargeF(); }, () => this.releaseShotF());
+    mkBtn(W - 168, H - 66, 36, '坐', () => this.toggleSitF());
+    this.input.on('pointerdown', p => {
+      this.ensureAudio();
+      if (p.x < W * 0.45 && p.y > H * 0.4 && !this.joy.active) {
+        this.joy = { active: true, id: p.id, bx: p.x, by: p.y, dx: 0, dy: 0 };
+      }
+    });
+    this.input.on('pointermove', p => {
+      if (this.joy.active && p.id === this.joy.id) {
+        let dx = (p.x - this.joy.bx) / 54, dy = (p.y - this.joy.by) / 54;
+        const len = Math.hypot(dx, dy); if (len > 1) { dx /= len; dy /= len; }
+        this.joy.dx = dx; this.joy.dy = dy;
+      }
+    });
+    const endJoy = p => { if (this.joy.active && p.id === this.joy.id) { this.joy.active = false; this.joy.dx = this.joy.dy = 0; this.joyGfx.clear(); } };
+    this.input.on('pointerup', endJoy); this.input.on('pointerupoutside', endJoy);
+  }
+  bindFieldInput() {
+    this.keys = this.input.keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,J,C,SPACE');
+    this.input.keyboard.on('keydown-J', () => { this.ensureAudio(); this.startChargeF(); });
+    this.input.keyboard.on('keyup-J', () => this.releaseShotF());
+    this.input.keyboard.on('keydown-SPACE', () => { this.ensureAudio(); this.startChargeF(); });
+    this.input.keyboard.on('keyup-SPACE', () => this.releaseShotF());
+    this.input.keyboard.on('keydown-C', () => this.toggleSitF());
+  }
+  enterPlaza() {
+    const r = store.dispatch('ENTER_MAP', { scene: 'plaza', gx: 12.5, gy: 15.2 });
+    if (r.rejected) return false;
+    store.save();
+    this.scene.start('plaza');
+    return true;
+  }
+
+  update(time, delta) {
+    if (!this.player || !this.keys) return;
+    const p = this.player;
+    const frozen = time < this.freezeUntil;
+    const dt = Math.min(delta, 50) / 1000;
+    if (!frozen) {
+      let ix = 0, iy = 0;
+      const k = this.keys;
+      if (k.A.isDown || k.LEFT.isDown) ix -= 1;
+      if (k.D.isDown || k.RIGHT.isDown) ix += 1;
+      if (k.W.isDown || k.UP.isDown) iy -= 1;
+      if (k.S.isDown || k.DOWN.isDown) iy += 1;
+      if (this.joy.active && (Math.abs(this.joy.dx) > 0.25 || Math.abs(this.joy.dy) > 0.25)) { ix = this.joy.dx; iy = this.joy.dy; }
+      if (this.testInput) { ix = this.testInput[0]; iy = this.testInput[1]; }
+      const ilen = Math.hypot(ix, iy);
+      const canMove = p.state !== 'sit' && p.state !== 'hurt' && p.state !== 'shoot';
+      const speedMul = p.state === 'charge' ? 0.35 : 1;
+      const MAXS = 188 * speedMul, ACCEL = 1500, FRICT = 7.5;
+      if (canMove && ilen > 0.01) {
+        ix /= (ilen || 1); iy /= (ilen || 1);
+        p.vx += ix * ACCEL * dt; p.vy += iy * ACCEL * dt;
+        const sp = Math.hypot(p.vx, p.vy);
+        if (sp > MAXS) { p.vx *= MAXS / sp; p.vy *= MAXS / sp; }
+        const ang = Math.atan2(iy, ix);
+        const idx = ((Math.round(ang / (Math.PI / 4)) % 8) + 8) % 8;
+        const nd = ['E', 'SE', 'S', 'SW', 'W', 'NW', 'N', 'NE'][idx];
+        if (nd !== p.dir) { p.dir = nd; if (p.state !== 'charge') this.setPoseF('idle'); }
+      } else {
+        const f = Math.max(0, 1 - FRICT * dt);
+        p.vx *= f; p.vy *= f;
+        if (Math.hypot(p.vx, p.vy) < 4) { p.vx = 0; p.vy = 0; }
+      }
+      let nx = p.x + p.vx * dt, ny = p.y + p.vy * dt;
+      for (const o of this.fObstacles) {
+        const dx = nx - o.x, dy = (ny - o.y) * 1.6, d = Math.hypot(dx, dy);
+        const min = o.r + 14;
+        if (d > 0.01 && d < min) { const push = (min - d); nx += (dx / d) * push; ny += (dy / d) * push / 1.6; }
+      }
+      // 格子箝制（風鈴原野範圍，照 data/maps）
+      {
+        const [ggx, ggy] = this.fWorldToGrid(nx, ny);
+        const map = window.YY_TABLES.maps.windbell_field;
+        const cx = Phaser.Math.Clamp(ggx, map.gx[0], map.gx[1]);
+        const cy = Phaser.Math.Clamp(ggy, map.gy[0], map.gy[1]);
+        if (cx !== ggx || cy !== ggy) { nx = this.fisoX(cx, cy); ny = this.fisoY(cx, cy); }
+      }
+      p.setPosition(nx, ny);
+      const spd = Math.hypot(p.vx, p.vy);
+      const walking = spd > 22 && canMove;
+      if (walking && p.state !== 'charge') p.state = 'walk';
+      else if (!walking && p.state === 'walk') { p.state = 'idle'; this.setPoseF('idle'); }
+      const spr = p.sprite;
+      if (walking || (p.state === 'charge' && spd > 10)) {
+        p.bobPhase += dt * (7 + spd / 22);
+        spr.y = -Math.abs(Math.sin(p.bobPhase)) * 4.2;
+        spr.rotation = Math.sin(p.bobPhase) * 0.028;
+        const stepNow = Math.sin(p.bobPhase) > 0 ? 1 : -1;
+        if (stepNow !== p.stepSide) { p.stepSide = stepNow; this.dustPuff(p.x, p.y); if (spd > 90) this.sfxStep(); }
+        if (p.state !== 'charge') this.applyWalkFrameF();
+      } else if (p.state === 'idle') {
+        spr.y = -Math.sin(time / 480) * 1.4;
+        spr.rotation *= 0.8;
+      } else { spr.y *= 0.7; spr.rotation *= 0.8; }
+      const targetLean = Phaser.Math.Clamp(p.vx / 2600, -0.05, 0.05);
+      p.lean += (targetLean - p.lean) * Math.min(1, dt * 10);
+      p.rotation = p.lean;
+      if (this.charge) {
+        this.charge.t += dt;
+        const r = Math.min(1, this.charge.t / this.charge.max);
+        this.applyChargeFrameF(r);
+        const cg = this.chargeGfx; cg.clear(); cg.setDepth(p.y + 95);
+        cg.fillStyle(0x4A3F55, 0.55); cg.fillRoundedRect(p.x - 23, p.y - 138, 46, 7, 3);
+        cg.fillStyle(r >= 1 ? 0xFFC95E : 0x9AD67E, 1); cg.fillRoundedRect(p.x - 22, p.y - 137, 44 * r, 5, 2);
+      }
+      this.updateMonsters(dt);
+      // 箭矢
+      for (const a of this.arrows) {
+        if (a.dead) continue;
+        a.x += a.vx * dt; a.y += a.vy * dt; a.dist += a.speed * dt;
+        a.setDepth(a.y + 60);
+        a.trailT += delta;
+        if (a.trailT > 18) {
+          a.trailT = 0;
+          const tr = this.add.image(a.x, a.y, 'dot').setTint(0xFFE9A8).setAlpha(0.5).setScale(0.65).setDepth(a.y + 59);
+          this.tweens.add({ targets: tr, alpha: 0, duration: 190, onComplete: () => tr.destroy() });
+        }
+        let hitDone = false;
+        for (const view of Object.values(this.monsterViews)) {
+          const m = store.state.monsters[view.instanceId];
+          if (!m || !m.alive || !view.container.visible) continue;
+          if (Math.hypot(a.x - view.container.x, a.y - (view.container.y - view.bodyY)) < 30) {
+            this.performAttack(view);
+            a.dead = true; a.destroy(); hitDone = true; break;
+          }
+        }
+        if (hitDone) continue;
+        if (a.dist > 430) { a.dead = true; this.tweens.add({ targets: a, alpha: 0, y: a.y + 14, duration: 150, onComplete: () => a.destroy() }); }
+      }
+      this.arrows = this.arrows.filter(a => !a.dead);
+      // SP 緩回（僅視覺層顯示；reducer 內 SP 於升級時回滿，消耗/回復寫回為下一包課題）
+      if (p.state === 'sit' && p.sp < p.maxSp) { p.sp = Math.min(p.maxSp, p.sp + dt * 10); }
+      // 位置同步（MOVE 節流）＋回城傳送
+      this.moveSyncT += delta;
+      const [pgx, pgy] = this.fWorldToGrid(p.x, p.y);
+      if (this.moveSyncT > 200) {
+        this.moveSyncT = 0;
+        const lp = store.player();
+        if (lp && lp.pos.scene === 'windbell_field' && (Math.abs(lp.pos.gx - pgx) > 0.05 || Math.abs(lp.pos.gy - pgy) > 0.05)) {
+          store.dispatch('MOVE', { scene: 'windbell_field', gx: Math.round(pgx * 100) / 100, gy: Math.round(pgy * 100) / 100 });
+        }
+      }
+      if (!AUTOTEST && this.portalPos && time > this.transitionCd) {
+        if (Math.max(Math.abs(pgx - this.portalPos.gx), Math.abs(pgy - this.portalPos.gy)) < 0.9) {
+          this.transitionCd = time + 3000;
+          this.enterPlaza();
+        }
+      }
+    }
+    p.setDepth(p.y);
+    this.pShadow.setPosition(p.x, p.y - 2).setDepth(p.y - 1);
+    if (this.playerRing) {
+      const pu = 1 + Math.sin(time / 280) * 0.07;
+      this.playerRing.setPosition(p.x, p.y - 2).setDepth(p.y - 0.5).setScale(pu);
+      this.playerRing.setAlpha(0.7 + 0.3 * Math.sin(time / 280));
+      this.playerLabel.setPosition(p.x, p.y - 146).setDepth(p.y + 4);
+      let occluded = false;
+      for (const o of this.fObstacles) {
+        const dy = o.y - p.y;
+        if (dy > 10 && dy < 150 && Math.abs(p.x - o.x) < o.r * 0.95 + 10) { occluded = true; break; }
+      }
+      if (occluded !== this.playerOccluded) {
+        this.playerOccluded = occluded;
+        p.sprite.setAlpha(occluded ? 0.55 : 1);
+        this.playerMarker.setVisible(occluded);
+      }
+      if (occluded) this.playerMarker.setPosition(p.x, p.y - 166 + Math.sin(time / 200) * 3).setDepth(p.y + 5);
+    }
+    if (this.joy && this.joy.active) {
+      const jg = this.joyGfx; jg.clear();
+      jg.fillStyle(0xFFF9EE, 0.35); jg.fillCircle(this.joy.bx, this.joy.by, 58);
+      jg.lineStyle(2, 0xFFFFFF, 0.7); jg.strokeCircle(this.joy.bx, this.joy.by, 58);
+      jg.fillStyle(0xFFF9EE, 0.75); jg.fillCircle(this.joy.bx + this.joy.dx * 38, this.joy.by + this.joy.dy * 38, 26);
+    }
+    if (time - (this.mmT || 0) > 250) { this.mmT = time; this.fpsText.setText(Math.round(this.game.loop.actualFps) + ' fps'); this.refreshFieldHUD(); }
   }
 }
 
@@ -1127,7 +2111,116 @@ function runAutotest(scene) {
       R.pass.profileUI = R.detail.profileUI.labelText === scene.profile.name
         && (R.detail.profileUI.panelName || '').indexOf(scene.profile.name) === 0
         && R.detail.profileUI.ringExists && R.detail.profileUI.markerExists
-        && R.detail.profileUI.versionText === 'v4' && ptrTotal >= 3;
+        && R.detail.profileUI.versionText === 'P1-1' && ptrTotal >= 3;
+      // ⑩ P1 創角姓名驗證（v1.1 文案）：長度/空白/符號三類
+      {
+        const V = window.__YY_VALIDATE_NAME;
+        const cases = V ? {
+          empty: V(''), one: V('風'), ok: V('小風'), space: V('小 風'),
+          symbol: V('小風!'), ctrl: V('小風'), long: V('一二三四五六七八九'), eight: V('一二三四五六七八')
+        } : null;
+        R.detail.nameRules = cases;
+        R.pass.nameRules = !!cases
+          && !cases.empty.ok && cases.empty.error === '名字要有 2–8 個字喔'
+          && !cases.one.ok && cases.one.error === '名字要有 2–8 個字喔'
+          && cases.ok.ok === true && cases.eight.ok === true
+          && !cases.space.ok && cases.space.error === '名字裡不能有空格和特殊符號，換個寫法吧'
+          && !cases.symbol.ok && cases.symbol.error === '名字裡不能有空格和特殊符號，換個寫法吧'
+          && !cases.ctrl.ok && !cases.long.ok && cases.long.error === '名字要有 2–8 個字喔';
+      }
+      // ⑪ P1 新手任務：萊恩對話→接任務→風鈴柱觸發完成→獎勵入帳且不重領
+      {
+        const pl = () => store.player();
+        p.setPosition(isoX(13, 11), isoY(13, 11) + 10); p.vx = 0; p.vy = 0;
+        scene.startGuideDialogue();
+        await wait(200);
+        const dlgOpened = !!scene.dialogue;
+        for (let i = 0; i < 5 && scene.dialogue; i++) { scene.advanceDialogue(); await wait(80); }
+        const accepted = pl().quests.windbell === 'active';
+        p.setPosition(isoX(18.6, 8.2), isoY(18.6, 8.2) + 10); p.vx = 0; p.vy = 0;
+        for (let i = 0; i < 24 && pl().quests.windbell !== 'done'; i++) await wait(150);
+        const doneOk = pl().quests.windbell === 'done';
+        const potions = pl().inventory.potion_red || 0;
+        const questExp = pl().baseExp;
+        for (let i = 0; i < 5 && scene.dialogue; i++) { scene.advanceDialogue(); await wait(60); }
+        // 原地再站一會：不得重複觸發/重領
+        await wait(700);
+        const noDouble = (pl().inventory.potion_red || 0) === potions && pl().baseExp === questExp;
+        R.detail.quest = { dlgOpened, accepted, doneOk, potions, questExp, noDouble, questDoneCount: testLog.questDone || 0 };
+        R.pass.quest = dlgOpened && accepted && doneOk && potions === 3 && questExp === 10 && noDouble;
+      }
+      // ⑫ P1 出城：傳送進風鈴原野，8 隻絨團兔視圖就位
+      let fscene = null;
+      {
+        const entered = scene.enterField();
+        for (let i = 0; i < 30; i++) {
+          await wait(300);
+          if (window.__G3 && window.__G3.scene && window.__G3.scene.scene.key === 'field') { fscene = window.__G3.scene; break; }
+        }
+        const views = fscene && fscene.monsterViews ? Object.keys(fscene.monsterViews).length : 0;
+        const aliveViews = fscene ? Object.values(fscene.monsterViews).filter(v => v.container.visible).length : 0;
+        R.detail.field = { entered, fieldActive: !!fscene, views, aliveViews, playerScene: store.player().pos.scene };
+        R.pass.fieldEntry = entered && !!fscene && views === 8 && aliveViews === 8;
+      }
+      // ⑬ P1 戰鬥循環：真箭命中一隻＋performAttack 連殺到 Base Lv.2（雙軌/金幣/掉落結算）
+      if (fscene) {
+        const fs = fscene;
+        const v1 = fs.monsterViews['fluff_rabbit#1'];
+        // 凍結 #1 游走（只凍視圖呈現），依其現位計算箭路對位：等距投影下箭的水平線
+        // 需對齊怪物身體中心——站位取 (viewGx-3, viewGy+2.25)：切比雪夫距離 3、箭路偏差 ≈24px < 命中半徑 30
+        v1.tx = v1.viewGx; v1.ty = v1.viewGy; v1.wanderT = 1e9;
+        const gx1 = Math.max(0.2, v1.viewGx - 3), gy1 = Math.min(18.8, v1.viewGy + 2.25);
+        fs.player.setPosition(fs.fisoX(gx1, gy1), fs.fisoY(gx1, gy1) + 10);
+        fs.player.dir = 'E'; fs.setPoseF('idle'); fs.player.vx = 0; fs.player.vy = 0;
+        store.dispatch('MOVE', { scene: 'windbell_field', gx: Math.round(gx1 * 100) / 100, gy: Math.round(gy1 * 100) / 100 });
+        await wait(120);
+        fs.shootCd = 0; fs.startChargeF(); await wait(950); fs.releaseShotF(); await wait(800);
+        const arrowHit = (testLog.fieldHits || 0) > 0;
+        let guard = 0;
+        while (store.player().baseLevel < 2 && guard++ < 48) {
+          const alive = Object.values(fs.monsterViews).find(v => store.state.monsters[v.instanceId].alive);
+          if (!alive) { await wait(300); continue; }
+          const gx = Math.max(0.2, alive.homeGx - 3), gy = alive.homeGy;
+          fs.player.setPosition(fs.fisoX(gx, gy), fs.fisoY(gx, gy) + 10);
+          store.dispatch('MOVE', { scene: 'windbell_field', gx, gy });
+          const rr = fs.performAttack(alive);
+          if (rr.rejected && rr.rejected.reason === 'COOLDOWN_NOT_READY') { await wait(200); continue; }
+          await wait(160);
+        }
+        const pl = store.player();
+        R.detail.combat = {
+          arrowHit, fieldHits: testLog.fieldHits || 0, levelUps: testLog.levelUps || 0,
+          baseLevel: pl.baseLevel, jobLevel: pl.jobLevel, baseExp: pl.baseExp, jobExp: pl.jobExp,
+          gold: pl.gold, inventory: pl.inventory, hudBase: fs.baseExpText ? fs.baseExpText.text : null
+        };
+        R.pass.combatLevel = arrowHit && pl.baseLevel >= 2 && pl.gold > 0
+          && (testLog.levelUps || 0) >= 1 && (fs.baseExpText.text || '').indexOf('Base') === 0;
+      } else {
+        R.pass.combatLevel = false; R.detail.combat = { skipped: 'no field scene' };
+      }
+      // ⑭ P1 存檔與冪等：存檔讀回一致、同指令重送被拒、非法攻擊 state 不變
+      {
+        store.save();
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) { /* ignore */ }
+        const pl = store.player();
+        const saveOk = !!saved && saved.version === 1 && saved.state.player.baseLevel === pl.baseLevel
+          && saved.state.player.gold === pl.gold && saved.state.player.quests.windbell === 'done';
+        const fakeCmd = { commandId: 'autotest-dup-cmd', type: 'MOVE', scene: 'windbell_field', gx: 5, gy: 5, tick: store.tickNow(), now: performance.now() };
+        const rr1 = window.YY_CORE.reducer(store.state, fakeCmd);
+        if (!rr1.rejected) store.state = rr1.state;
+        const snapBefore = JSON.stringify(store.state);
+        const rr2 = window.YY_CORE.reducer(store.state, fakeCmd);
+        const dupOk = !!rr2.rejected && rr2.rejected.reason === 'DUPLICATE_COMMAND' && JSON.stringify(rr2.state) === snapBefore;
+        const anyTarget = Object.keys(store.state.monsters)[0];
+        const oor = window.YY_CORE.reducer(store.state, {
+          commandId: 'autotest-oor-cmd', type: 'ATTACK', skillId: 'wind_shot', targetId: anyTarget,
+          tick: store.tickNow() + 500, now: performance.now(), monsterPos: { gx: 26, gy: 18 }
+        });
+        const oorOk = !!oor.rejected && JSON.stringify(oor.state) === snapBefore;
+        R.detail.saveTest = { saveOk, dupOk, oorOk, oorReason: oor.rejected ? oor.rejected.reason : null };
+        R.pass.saveAndIdempotent = saveOk && dupOk && oorOk;
+      }
       R.detail.fps = Math.round(scene.game.loop.actualFps);
     } catch (e) {
       R.pass.error = false; R.detail.error = String(e && e.stack || e);
@@ -1142,7 +2235,7 @@ const game = new Phaser.Game({
   width: 960, height: 600,
   backgroundColor: '#A9D19B',
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
-  scene: [PlazaScene],
+  scene: [PlazaScene, FieldScene],
   fps: { target: 60 }
 });
 
