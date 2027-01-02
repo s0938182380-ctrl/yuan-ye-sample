@@ -7,6 +7,12 @@
       { itemId: 'zeny', rate_bp: 10000, qtyMin: 5, qtyMax: 12 },
       { itemId: 'fluff_ball', rate_bp: 8000, qtyMin: 1, qtyMax: 1 },
       { itemId: 'card_fluff_rabbit', rate_bp: 30, qtyMin: 1, qtyMax: 1 }
+    ],
+    // P1-4 刺殼蟲掉落：金幣較兔子厚、硬殼碎片 60%、卡片照 B4 一般怪 0.3%
+    spike_beetle: [
+      { itemId: 'zeny', rate_bp: 10000, qtyMin: 12, qtyMax: 25 },
+      { itemId: 'shell_shard', rate_bp: 6000, qtyMin: 1, qtyMax: 1 },
+      { itemId: 'card_spike_beetle', rate_bp: 30, qtyMin: 1, qtyMax: 1 }
     ]
   };
   root.YY_TABLES = root.YY_TABLES || {};
