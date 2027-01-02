@@ -21,7 +21,7 @@
   function createGameState({ seed = 1, name = '風射手', gender = 'F' } = {}) {
     const T = TABLES || {};
     const job = (T.jobs && T.jobs.wind_archer) || FALLBACK_JOB;
-    const spawn = (T.maps && T.maps.plaza && T.maps.plaza.spawn) || { gx: 12, gy: 12 };
+    const spawn = (T.maps && T.maps.plaza && T.maps.plaza.spawn) || { gx: 24, gy: 23 }; // P1-4：兜底值同步新廣場出生點
     const monsters = {};
     for (const [mid, def] of Object.entries(T.monsters || {})) {
       (def.spawns || []).forEach((s, i) => {
