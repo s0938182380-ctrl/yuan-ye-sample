@@ -1,0 +1,284 @@
+// reducer：全遊戲唯一的邏輯路徑（沿 G0「指令 → 邏輯 → 改 state」）。
+// 純函數：不修改輸入 state；成功回傳新 state＋events，非法指令回傳 { rejected, state: 原 state }。
+// 戰鬥/經驗/掉落/任務結算全走這裡，客戶端只呈現 events。所有數值查 data/*.js 資料表。
+(function (root) {
+  let TABLES, nextRandom;
+  if (typeof module !== 'undefined' && module.exports) {
+    TABLES = {
+      skills: require('../data/skills.js'),
+      monsters: require('../data/monsters.js'),
+      drops: require('../data/drops.js'),
+      exp: require('../data/exp.js'),
+      quests: require('../data/quests.js'),
+      maps: require('../data/maps.js')
+    };
+    nextRandom = require('./rng.js').nextRandom;
+  } else {
+    TABLES = root.YY_TABLES;
+    nextRandom = root.YY_RNG.nextRandom;
+  }
+
+  const reject = (state, command, reason, detail = {}) => ({
+    state,
+    events: [],
+    rejected: { commandId: command.commandId, type: command.type, reason, ...detail }
+  });
+
+  const chebyshev = (a, b) => Math.max(Math.abs(a.gx - b.gx), Math.abs(a.gy - b.gy));
+  const inMap = (map, gx, gy) => gx >= map.gx[0] && gx <= map.gx[1] && gy >= map.gy[0] && gy <= map.gy[1];
+
+  function roll(state) {
+    const r = nextRandom(state.rngState);
+    state.rngState = r.nextState;
+    return r.value;
+  }
+
+  // ---- MOVE：更新玩家格子座標（場景內、範圍內才准） ----
+  function handleMove(state, command) {
+    const map = TABLES.maps[command.scene];
+    if (!map) return reject(state, command, 'UNKNOWN_MAP');
+    if (state.player.pos.scene !== command.scene) return reject(state, command, 'WRONG_SCENE');
+    if (!inMap(map, command.gx, command.gy)) return reject(state, command, 'OUT_OF_BOUNDS');
+    const next = structuredClone(state);
+    next.player.pos = { scene: command.scene, gx: command.gx, gy: command.gy };
+    next.tick = Math.max(next.tick, command.tick || 0);
+    next.processedCommandIds.push(command.commandId);
+    return { state: next, events: [] };
+  }
+
+  // ---- ENTER_MAP：換場景（傳送點） ----
+  function handleEnterMap(state, command) {
+    const map = TABLES.maps[command.scene];
+    if (!map) return reject(state, command, 'UNKNOWN_MAP');
+    const gx = command.gx !== undefined ? command.gx : map.spawn.gx;
+    const gy = command.gy !== undefined ? command.gy : map.spawn.gy;
+    if (!inMap(map, gx, gy)) return reject(state, command, 'OUT_OF_BOUNDS');
+    const next = structuredClone(state);
+    next.player.pos = { scene: command.scene, gx, gy };
+    next.tick = Math.max(next.tick, command.tick || 0);
+    next.processedCommandIds.push(command.commandId);
+    return { state: next, events: [{ type: 'MAP_CHANGED', commandId: command.commandId, scene: command.scene, gx, gy }] };
+  }
+
+  // ---- ATTACK：射程/冷卻/資源判定 → 傷害（含爆擊擲骰）→ 擊殺產生 pendingReward ----
+  // monsterPos：單機階段怪物游走位置由客戶端回報（P3 多人化時改伺服器權威，屆時拿掉此欄）。
+  function handleAttack(state, command) {
+    const skill = TABLES.skills[command.skillId];
+    if (!skill) return reject(state, command, 'UNKNOWN_SKILL');
+    const target = state.monsters[command.targetId];
+    if (!target) return reject(state, command, 'UNKNOWN_TARGET');
+    if (!target.alive) return reject(state, command, 'TARGET_DEAD');
+    if (target.scene !== state.player.pos.scene) return reject(state, command, 'WRONG_SCENE');
+
+    const targetPos = command.monsterPos && isFinite(command.monsterPos.gx) && isFinite(command.monsterPos.gy)
+      ? command.monsterPos : target;
+    const distance = chebyshev(state.player.pos, targetPos);
+    if (distance > skill.range) return reject(state, command, 'OUT_OF_RANGE', { distance, range: skill.range });
+    if (distance < skill.minRange) return reject(state, command, 'TOO_CLOSE', { distance, minRange: skill.minRange });
+
+    const lastUsed = state.player.lastSkillTick[command.skillId];
+    if (lastUsed !== undefined && command.tick - lastUsed < skill.cooldownTicks) {
+      return reject(state, command, 'COOLDOWN_NOT_READY', { readyAtTick: lastUsed + skill.cooldownTicks, tick: command.tick });
+    }
+    if (state.player.arrows < skill.cost.arrows || state.player.sp < skill.cost.mp) {
+      return reject(state, command, 'INSUFFICIENT_RESOURCE', {
+        need: { ...skill.cost },
+        have: { arrows: state.player.arrows, sp: state.player.sp }
+      });
+    }
+
+    const next = structuredClone(state);
+    const p = next.player;
+    const t = next.monsters[command.targetId];
+    const def = TABLES.monsters[t.monsterId];
+    t.gx = targetPos.gx; t.gy = targetPos.gy; // 同步游走位置（單機信任客戶端，見檔頭註）
+    p.arrows -= skill.cost.arrows;
+    p.sp -= skill.cost.mp;
+    p.lastSkillTick[command.skillId] = command.tick;
+
+    const dmgRoll = roll(next);
+    const statBonus = Math.floor(p.stats[skill.damage.attackStat] * skill.damage.attackMultiplier);
+    let damage = Math.max(1, skill.damage.base + statBonus + Math.floor(dmgRoll * skill.damage.variance) - def.defense);
+    const crit = roll(next) * 10000 < skill.critRate_bp;
+    if (crit) damage = Math.round(damage * skill.critMultiplier);
+    t.hp = Math.max(0, t.hp - damage);
+
+    const events = [{
+      type: 'ATTACK_HIT', commandId: command.commandId,
+      targetId: t.instanceId, skillId: skill.id, damage, crit, targetHpAfter: t.hp
+    }];
+
+    if (t.hp === 0 && t.alive) {
+      t.alive = false;
+      t.respawnAt = (command.now || 0) + def.respawnMs;
+      // 掉落擲骰：rate_bp 萬分比，逐項獨立判定（雙端同種子同結果）
+      let gold = 0;
+      const drops = [];
+      for (const entry of TABLES.drops[t.monsterId] || []) {
+        const r = roll(next);
+        if (r * 10000 < entry.rate_bp) {
+          const qty = entry.qtyMin + Math.floor(roll(next) * (entry.qtyMax - entry.qtyMin + 1));
+          if (entry.itemId === 'zeny') gold += qty;
+          else drops.push({ itemId: entry.itemId, qty });
+        }
+      }
+      const rewardId = `reward-${t.instanceId}-${command.commandId}`;
+      next.pendingRewards[rewardId] = {
+        rewardId, playerId: p.id, source: `kill:${t.monsterId}`,
+        baseExp: def.baseExp, jobExp: def.jobExp, gold, drops
+      };
+      events.push({ type: 'MONSTER_KILLED', commandId: command.commandId, targetId: t.instanceId, rewardId });
+      events.push({ type: 'REWARD_PENDING', commandId: command.commandId, rewardId, gold, drops });
+    }
+
+    next.tick = Math.max(next.tick, command.tick || 0);
+    next.processedCommandIds.push(command.commandId);
+    return { state: next, events };
+  }
+
+  // ---- CLAIM_REWARD：結算經驗（逐級升級）/金幣/道具；同 rewardId 只能領一次 ----
+  function handleClaimReward(state, command) {
+    if (state.claimedRewardIds.includes(command.rewardId)) {
+      return reject(state, command, 'REWARD_ALREADY_CLAIMED', { rewardId: command.rewardId });
+    }
+    const reward = state.pendingRewards[command.rewardId];
+    if (!reward) return reject(state, command, 'REWARD_NOT_FOUND', { rewardId: command.rewardId });
+
+    const next = structuredClone(state);
+    const p = next.player;
+    p.baseExp += reward.baseExp;
+    p.jobExp += reward.jobExp;
+    p.gold += reward.gold || 0;
+    for (const d of reward.drops || []) {
+      p.inventory[d.itemId] = (p.inventory[d.itemId] ?? 0) + d.qty;
+    }
+    const events = [{
+      type: 'REWARD_GRANTED', commandId: command.commandId, rewardId: command.rewardId,
+      baseExp: reward.baseExp, jobExp: reward.jobExp, gold: reward.gold || 0, drops: reward.drops || []
+    }];
+    // 升級（Base/Job 分開逐級扣減；升級回滿 HP/SP，比照 RO 升級回復慣例）
+    // P0 兜底：exp 表缺失時不升級也不崩潰（缺檔由 boot 檢查導向錯誤頁）
+    const EXP = TABLES.exp || { maxLevel: 1 };
+    let leveled = false;
+    while (p.baseLevel < EXP.maxLevel) {
+      const need = EXP[p.baseLevel] && EXP[p.baseLevel].baseNext;
+      if (need === undefined || p.baseExp < need) break;
+      p.baseExp -= need; p.baseLevel++; leveled = true;
+      events.push({ type: 'LEVEL_UP_BASE', commandId: command.commandId, level: p.baseLevel });
+    }
+    while (p.jobLevel < EXP.maxLevel) {
+      const need = EXP[p.jobLevel] && EXP[p.jobLevel].jobNext;
+      if (need === undefined || p.jobExp < need) break;
+      p.jobExp -= need; p.jobLevel++; leveled = true;
+      events.push({ type: 'LEVEL_UP_JOB', commandId: command.commandId, level: p.jobLevel });
+    }
+    if (leveled) { p.hp = p.maxHp; p.sp = p.maxSp; }
+
+    delete next.pendingRewards[command.rewardId];
+    next.claimedRewardIds.push(command.rewardId);
+    next.tick = Math.max(next.tick, command.tick || 0);
+    next.processedCommandIds.push(command.commandId);
+    return { state: next, events };
+  }
+
+  // ---- QUEST_ACCEPT：接任務（對話結束時） ----
+  function handleQuestAccept(state, command) {
+    const quest = TABLES.quests[command.questId];
+    if (!quest) return reject(state, command, 'UNKNOWN_QUEST');
+    if (state.player.quests[command.questId] !== 'not_started') {
+      return reject(state, command, 'QUEST_NOT_AVAILABLE', { status: state.player.quests[command.questId] });
+    }
+    const next = structuredClone(state);
+    next.player.quests[command.questId] = 'active';
+    next.tick = Math.max(next.tick, command.tick || 0);
+    next.processedCommandIds.push(command.commandId);
+    return { state: next, events: [{ type: 'QUEST_ACCEPTED', commandId: command.commandId, questId: command.questId }] };
+  }
+
+  // ---- QUEST_TRIGGER：走到觸發點完成任務（驗距離＋狀態），獎勵走 pendingRewards ----
+  function handleQuestTrigger(state, command) {
+    const quest = TABLES.quests[command.questId];
+    if (!quest) return reject(state, command, 'UNKNOWN_QUEST');
+    if (state.player.quests[command.questId] !== 'active') {
+      return reject(state, command, 'QUEST_NOT_ACTIVE', { status: state.player.quests[command.questId] });
+    }
+    if (state.player.pos.scene !== quest.scene) return reject(state, command, 'WRONG_SCENE');
+    const distance = chebyshev(state.player.pos, quest.trigger);
+    if (distance > quest.trigger.radius) {
+      return reject(state, command, 'TOO_FAR_FROM_TRIGGER', { distance, radius: quest.trigger.radius });
+    }
+    const next = structuredClone(state);
+    next.player.quests[command.questId] = 'done';
+    const rewardId = `reward-quest-${command.questId}`;
+    next.pendingRewards[rewardId] = {
+      rewardId, playerId: next.player.id, source: `quest:${command.questId}`,
+      baseExp: quest.reward.baseExp, jobExp: quest.reward.jobExp,
+      gold: 0, drops: quest.reward.items.map(i => ({ ...i }))
+    };
+    next.tick = Math.max(next.tick, command.tick || 0);
+    next.processedCommandIds.push(command.commandId);
+    return {
+      state: next,
+      events: [
+        { type: 'QUEST_COMPLETED', commandId: command.commandId, questId: command.questId, rewardId },
+        { type: 'REWARD_PENDING', commandId: command.commandId, rewardId, gold: 0, drops: quest.reward.items }
+      ]
+    };
+  }
+
+  // ---- RESPAWN：時間到把死亡怪物復活（客戶端定時呼叫；now 由指令帶入保持確定性） ----
+  function handleRespawn(state, command) {
+    const due = Object.values(state.monsters).filter(m => !m.alive && command.now >= m.respawnAt);
+    if (!due.length) {
+      const next = structuredClone(state);
+      next.processedCommandIds.push(command.commandId);
+      return { state: next, events: [] };
+    }
+    const next = structuredClone(state);
+    const events = [];
+    for (const m of due) {
+      const t = next.monsters[m.instanceId];
+      const def = TABLES.monsters[t.monsterId];
+      t.alive = true; t.hp = def.maxHp; t.gx = t.homeGx; t.gy = t.homeGy; t.respawnAt = 0;
+      events.push({ type: 'MONSTER_RESPAWNED', commandId: command.commandId, targetId: t.instanceId });
+    }
+    next.processedCommandIds.push(command.commandId);
+    return { state: next, events };
+  }
+
+  function reducer(state, command) {
+    if (!command || typeof command.commandId !== 'string' || !command.commandId) {
+      return reject(state, command ?? {}, 'MISSING_COMMAND_ID');
+    }
+    if (state.processedCommandIds.includes(command.commandId)) {
+      return reject(state, command, 'DUPLICATE_COMMAND');
+    }
+    switch (command.type) {
+      case 'MOVE': return handleMove(state, command);
+      case 'ENTER_MAP': return handleEnterMap(state, command);
+      case 'ATTACK': return handleAttack(state, command);
+      case 'CLAIM_REWARD': return handleClaimReward(state, command);
+      case 'QUEST_ACCEPT': return handleQuestAccept(state, command);
+      case 'QUEST_TRIGGER': return handleQuestTrigger(state, command);
+      case 'RESPAWN': return handleRespawn(state, command);
+      default: return reject(state, command, 'UNKNOWN_COMMAND_TYPE');
+    }
+  }
+
+  function runCommands(initialState, commands) {
+    let state = initialState;
+    const events = [];
+    const rejections = [];
+    for (const cmd of commands) {
+      const r = reducer(state, cmd);
+      state = r.state;
+      events.push(...r.events);
+      if (r.rejected) rejections.push(r.rejected);
+    }
+    return { state, events, rejections };
+  }
+
+  const api = { reducer, runCommands };
+  root.YY_CORE = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);
