@@ -1,4 +1,13 @@
-/* 《原野新章》P1 第一包（正式單機版骨架：風鈴原野／雙軌經驗／reducer 單一路徑／存檔）
+/* 《原野新章》P1-2（P1 第一包＋實機修復四項，聖元 iPhone 實玩回報 2027-01-02）
+ *  修A 對話系統：不再撞到 NPC 自動開對話——靠近只顯示「！點我聊聊」提示，點 NPC/提示才開；
+ *      對話中點任意處推進、右上 X 隨時關閉（不觸發完成）、走完最後一句才觸發完成；關閉後同 NPC 1.5 秒不重觸發。
+ *      （舊版對話框 Graphics 在 container 內的 hitArea 收不到真實指標事件、且靠近每幀自動重開，實機「按不掉」。）
+ *  修B 頭像：HUD 左上改用 char_front 頭部裁切圓形頭像（char_face 紋理），廣場/野外皆顯示，不再是空圓圈佔位。
+ *  修C 野外攻擊：wind_shot minRange 1→0（貼身可打，比照 RO 弓手無最小射程）；原邏輯射程帶外的自然站位
+ *      （貼身 <1 格）箭矢視覺命中卻全被 TOO_CLOSE 拒絕 → 玩家感知無法攻擊。超距回饋字放大。
+ *  修D 觸控鈕放大：射 r=58、坐/擊 r=48，位置重排保持離邊 ≥18px、不遮小地圖/提示列。
+ *  經驗校準：data/exp.js Job 門檻 ×1.3，Base/Job 升級節點錯開（雷恩實測、貝爾裁決；詳 P1-REPORT-2.md）。
+ * 《原野新章》P1 第一包（正式單機版骨架：風鈴原野／雙軌經驗／reducer 單一路徑／存檔）
  * 自 G1 小樣張 v4 長出：v4 全部功能保留（邊界／主角標記／多點觸控／創角流程／手感定案），新增：
  *  P1-1 風鈴原野場景：廣場南側出口傳送點 → 野外絨團兔成群（同屏 8 隻）游走、風射手遠距開怪。
  *  P1-2 戰鬥與成長：怪物 HP/受擊/死亡/5 秒重生；擊殺給 Base＋Job 雙軌經驗、逐級升級（特效＋回滿）；
@@ -172,7 +181,57 @@ function sliceShootFor(scene, base) {
   out.a1 = a1; out.a2 = a2;
   return out;
 }
+// P1-2 修B：HUD 頭像——自 char_front 裁頭部（大頭比例：頭約佔全圖上 44%），烘成圓形頭像紋理（含底色與描邊環）
+// 兩場景共用；舊版 HUD 只畫程序空圓圈＋髮弧佔位，實機看是空框。
+function makeFaceTexture(scene) {
+  if (scene.textures.exists('char_face') || !scene.textures.exists('char_front')) return;
+  const src = scene.textures.get('char_front').getSourceImage();
+  const W = src.width, H = src.height;
+  const sw = Math.round(W * 0.88), sx = Math.round(W * 0.06), sy = 0, sh = sw; // 正方形裁切：髮頂→下巴
+  const S = 120;
+  const ct = scene.textures.createCanvas('char_face', S, S);
+  const c = ct.getContext();
+  c.save();
+  c.beginPath(); c.arc(S / 2, S / 2, S / 2 - 3, 0, Math.PI * 2); c.clip();
+  c.fillStyle = '#F3E3CE'; c.fillRect(0, 0, S, S);
+  c.drawImage(src, sx, sy, sw, Math.min(sh, H), 0, 0, S, S);
+  c.restore();
+  c.lineWidth = 5; c.strokeStyle = '#C49A6C';
+  c.beginPath(); c.arc(S / 2, S / 2, S / 2 - 3, 0, Math.PI * 2); c.stroke();
+  ct.refresh();
+}
+// P0 名牌錨點（路易/拾壹複現系統性錯位）：各角色原圖的透明邊距不同，名牌若錨在「畫布頂」
+// （y − dispH）會忽高忽低、壓頭或飄走。改掃來源圖 alpha 找角色實際頭頂列 → 比例快取，
+// 名牌一律錨在實際頭頂上方。切片幀是整幅複製，比例與原圖一致。
+const HEAD_TOP_CACHE = {};
+function headTopRatio(scene, texKey) {
+  if (HEAD_TOP_CACHE[texKey] !== undefined) return HEAD_TOP_CACHE[texKey];
+  let ratio = 0;
+  try {
+    const src = scene.textures.get(texKey).getSourceImage();
+    const cv = document.createElement('canvas');
+    cv.width = src.width; cv.height = src.height;
+    const c2 = cv.getContext('2d', { willReadFrequently: true });
+    c2.drawImage(src, 0, 0);
+    const data = c2.getImageData(0, 0, cv.width, cv.height).data;
+    let found = false;
+    for (let yy = 0; yy < cv.height && !found; yy++) {
+      for (let xx = 0; xx < cv.width; xx += 3) {
+        if (data[(yy * cv.width + xx) * 4 + 3] > 12) { ratio = yy / cv.height; found = true; break; }
+      }
+    }
+  } catch (e) { ratio = 0; }
+  HEAD_TOP_CACHE[texKey] = ratio;
+  return ratio;
+}
+window.__YY_HEAD_RATIO = headTopRatio;
+// sprite（origin 0.5,1、腳底在 footY）實際頭頂的世界 Y
+function headTopY(scene, sprite, footY) {
+  const dh = sprite.displayHeight || 0;
+  return footY - dh + dh * headTopRatio(scene, sprite.texture.key);
+}
 function makeFramesFor(scene) {
+  makeFaceTexture(scene);
   const walkFrames = {}, idleFrames = {}, shootFrames = {};
   const walkBases = ['char_front', 'char_side', 'char_back', 'npc_knight', 'npc_healer', 'npc_merchant', 'npc_guard', 'npc_flower'];
   for (const b of walkBases) {
@@ -416,9 +475,10 @@ class PlazaScene extends Phaser.Scene {
   buildNPCs() {
     this.npcs = [];
     this.walkers = [];
+    // P0：NPC 名牌樣式與玩家區隔（玩家＝金字金底，見 buildPlayer）；錨點改實際頭頂（headTopRatio）
     const mkLabel = (x, y, name, depth) => this.add.text(x, y, name, {
-      fontFamily: 'sans-serif', fontSize: '11px', color: '#FFF9EE',
-      backgroundColor: 'rgba(70,58,90,0.55)', padding: { x: 5, y: 2 }
+      fontFamily: 'sans-serif', fontSize: '11px', color: '#EFE9DC',
+      backgroundColor: 'rgba(70,58,90,0.45)', padding: { x: 5, y: 2 }
     }).setOrigin(0.5, 1).setDepth(depth);
     const mk = (gx, gy, tex, dispH, name, opts = {}) => {
       const x = isoX(gx, gy), y = isoY(gx, gy) + 14;
@@ -427,7 +487,7 @@ class PlazaScene extends Phaser.Scene {
       s.setScale(dispH / s.height);
       if (opts.flip) s.setFlipX(true);
       if (opts.tint) s.setTint(opts.tint);
-      const label = mkLabel(x, y - dispH - 14, name, y + 4);
+      const label = mkLabel(x, headTopY(this, s, y) - 8, name, y + 4);
       if (opts.r) this.obstacles.push({ x, y: y - 6, r: opts.r });
       const npc = { sprite: s, label, x, y, name, baseTex: tex, dispH, flip: !!opts.flip, phase: Math.random() * 1700 };
       this.npcs.push(npc);
@@ -451,7 +511,7 @@ class PlazaScene extends Phaser.Scene {
       const s = this.add.image(x0, y0, tex).setOrigin(0.5, 1).setDepth(y0);
       s.setScale(dispH / s.height);
       if (tint) s.setTint(tint);
-      const label = mkLabel(x0, y0 - dispH - 14, name, y0 + 4);
+      const label = mkLabel(x0, headTopY(this, s, y0) - 8, name, y0 + 4);
       const w = { sprite: s, label, shadow, x0, y0, x1, y1, t: Math.random(), speed, baseTex: tex, dispH, phase: Math.random() * 6, x: x0, y: y0, name };
       w.len = Math.hypot(x1 - x0, y1 - y0);
       this.walkers.push(w);
@@ -470,19 +530,34 @@ class PlazaScene extends Phaser.Scene {
         }
       }
     });
+    // P1-2 修A：萊恩互動提示（靠近才顯示）＋點 NPC 本人/提示開對話（取代舊版撞到自動開）
+    this.npcCooldown = {};
+    const k = this.npcKnight;
+    this.npcPromptY = headTopY(this, k.sprite, k.y) - 40;
+    this.npcPrompt = this.add.text(k.x, this.npcPromptY, '！ 點我聊聊', {
+      fontFamily: 'sans-serif', fontSize: '13px', fontStyle: 'bold', color: '#5A4A2A',
+      backgroundColor: 'rgba(255,215,106,0.92)', padding: { x: 8, y: 4 }
+    }).setOrigin(0.5, 1).setDepth(k.y + 8).setVisible(false);
+    this.npcPrompt.setInteractive();
+    this.npcPrompt.on('pointerdown', () => this.tryTalkKnight());
+    k.sprite.setInteractive();
+    k.sprite.on('pointerdown', () => this.tryTalkKnight());
   }
 
   // NPC 幀更新：靜態待機 2 幀呼吸（850ms 交替）；走動者走路幀＋路徑往返
   updateNPCs(time, dt) {
     for (const n of this.npcs) {
       const frames = this.idleFrames[n.baseTex];
-      if (!frames) continue;
-      const key = frames[Math.floor((time + n.phase) / 850) % 2];
-      if (n.sprite.texture.key !== key) {
-        n.sprite.setTexture(key);
-        n.sprite.setScale(n.dispH / n.sprite.texture.source[0].height);
-        if (n.flip) n.sprite.setFlipX(true);
+      if (frames) {
+        const key = frames[Math.floor((time + n.phase) / 850) % 2];
+        if (n.sprite.texture.key !== key) {
+          n.sprite.setTexture(key);
+          n.sprite.setScale(n.dispH / n.sprite.texture.source[0].height);
+          if (n.flip) n.sprite.setFlipX(true);
+        }
       }
+      // P0：名牌逐幀錨回實際頭頂（幀切換/縮放後不飄移）
+      n.label.setPosition(n.x, headTopY(this, n.sprite, n.y) - 8).setDepth(n.y + 4);
     }
     for (const w of this.walkers) {
       w.t += dt * w.speed / w.len;
@@ -492,7 +567,7 @@ class PlazaScene extends Phaser.Scene {
       w.sprite.setPosition(w.x, w.y); w.sprite.setDepth(w.y);
       w.sprite.setFlipX(sgn < 0);
       w.shadow.setPosition(w.x, w.y - 2).setDepth(w.y - 1);
-      w.label.setPosition(w.x, w.y - w.dispH - 14).setDepth(w.y + 4);
+      w.label.setPosition(w.x, headTopY(this, w.sprite, w.y) - 8).setDepth(w.y + 4);
       w.phase += dt * 9.5;
       const frames = this.walkFrames[w.baseTex];
       if (frames) {
@@ -536,10 +611,10 @@ class PlazaScene extends Phaser.Scene {
     this.shootCd = 0; this.hurtCd = 0; this.arrows = [];
     this.charge = null; this.freezeUntil = 0; this.stepSide = 1;
     // v4 修2：主角標記三件——腳下金色光圈（呼吸脈動）／頭上名牌（創角姓名）／遮擋時▼標記
-    this.playerRing = this.add.ellipse(px, py - 2, 58, 21, 0xFFD76A, 0.13).setStrokeStyle(2.5, 0xFFD76A, 0.9);
+    this.playerRing = this.add.ellipse(px, py - 2, 62, 23, 0xFFD76A, 0.16).setStrokeStyle(4, 0xFFD76A, 0.95);
     this.playerLabel = this.add.text(px, py - 146, this.profile.name, {
-      fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#FFF6D8',
-      backgroundColor: 'rgba(70,58,90,0.62)', padding: { x: 6, y: 2 }
+      fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#FFD76A',
+      backgroundColor: 'rgba(96,74,32,0.88)', padding: { x: 6, y: 2 }
     }).setOrigin(0.5, 1).setDepth(py + 4);
     this.playerMarker = this.add.text(px, py - 168, '▼', {
       fontFamily: 'sans-serif', fontSize: '14px', fontStyle: 'bold', color: '#FFD76A',
@@ -679,9 +754,15 @@ class PlazaScene extends Phaser.Scene {
       ui.add(gr); return gr;
     };
     panel(10, 10, 240, 96);
-    const face = this.add.circle(38, 39, 19, 0xE8DAC8).setStrokeStyle(2, 0xC49A6C);
-    const hair = this.add.arc(38, 32, 19, 180, 360, false, 0xC49A6C);
-    ui.add([face, hair]);
+    // P1-2 修B：頭像改用 char_face（風射手頭部裁切）；紋理缺失時才退回程序圓圈佔位
+    if (this.textures.exists('char_face')) {
+      this.faceImg = this.add.image(38, 39, 'char_face').setDisplaySize(42, 42);
+      ui.add(this.faceImg);
+    } else {
+      const face = this.add.circle(38, 39, 19, 0xE8DAC8).setStrokeStyle(2, 0xC49A6C);
+      const hair = this.add.arc(38, 32, 19, 180, 360, false, 0xC49A6C);
+      ui.add([face, hair]);
+    }
     this.nameText = this.add.text(64, 16, this.profile.name, { fontFamily: 'sans-serif', fontSize: '13px', color: '#5A4A5A', fontStyle: 'bold' });
     ui.add(this.nameText);
     this.hpBar = this.add.graphics(); this.spBar = this.add.graphics(); ui.add([this.hpBar, this.spBar]);
@@ -721,7 +802,7 @@ class PlazaScene extends Phaser.Scene {
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
     // v4 修4：畫面內版本號常駐（吉兒要求防混版），小字低調、置 FPS 上方；P1 起版號改 P1-1
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-1', { fontFamily: 'monospace', fontSize: '10px', color: 'rgba(255,255,255,0.75)' }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-2', { fontFamily: 'monospace', fontSize: '10px', color: 'rgba(255,255,255,0.75)' }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildTouchControls(ui);
   }
@@ -756,7 +837,7 @@ class PlazaScene extends Phaser.Scene {
     }
     if (this.questText) {
       const q = pl.quests.windbell;
-      this.questText.setText(q === 'done' ? '任務完成 ✓\n第一步，聽風鈴\n→ 去風鈴原野狩獵絨團兔'
+      this.questText.setText(q === 'done' ? '任務完成 ✓\n第一步，聽風鈴\n→ 下一步：找賣花女孩・小葵'
         : q === 'active' ? '任務：第一步，聽風鈴\n前往風鈴柱 0/1'
         : '任務：找見習騎士・萊恩聊聊（廣場東北）');
     }
@@ -801,7 +882,10 @@ class PlazaScene extends Phaser.Scene {
     this.moveSyncT = 0;
   }
 
-  // ---------- P1：對話框（佔位流程；文案照拾壹 #1187 要點） ----------
+  // ---------- P1-2 修A：對話框（點任意處推進／X 隨時關閉／走完才觸發完成；文案照拾壹 #1187 要點） ----------
+  // 舊版問題：框體 Graphics 在 scrollFactor=0 container 內的 hitArea 收不到真實指標事件（實機點不動），
+  // 且靠近 NPC 每幀自動重開 → 玩家感知「按不掉」。新版推進改走場景級 pointerdown（點任意處），
+  // 關閉鈕用 Circle 形狀物件（與觸控鈕同型，指標事件已實證可用）。
   buildDialogue() {
     const W = this.scale.width, H = this.scale.height;
     const c = this.add.container(0, 0).setScrollFactor(0).setDepth(10050).setVisible(false);
@@ -810,37 +894,57 @@ class PlazaScene extends Phaser.Scene {
     bg.lineStyle(2, 0xB08968, 1); bg.strokeRoundedRect(W / 2 - 320, H - 168, 640, 92, 10);
     this.dlgName = this.add.text(W / 2 - 300, H - 158, '', { fontFamily: 'sans-serif', fontSize: '13px', fontStyle: 'bold', color: '#B08968' });
     this.dlgText = this.add.text(W / 2 - 300, H - 136, '', {
-      fontFamily: 'sans-serif', fontSize: '15px', color: '#5A4A5A', wordWrap: { width: 600 }, lineSpacing: 5
+      fontFamily: 'sans-serif', fontSize: '15px', color: '#5A4A5A', wordWrap: { width: 560 }, lineSpacing: 5
     });
-    const hint = this.add.text(W / 2 + 296, H - 92, '點擊 / J 繼續 ▶', { fontFamily: 'sans-serif', fontSize: '11px', color: '#8A7A6A' }).setOrigin(1, 0);
-    c.add([bg, this.dlgName, this.dlgText, hint]);
-    bg.setInteractive(new Phaser.Geom.Rectangle(W / 2 - 320, H - 168, 640, 92), Phaser.Geom.Rectangle.Contains);
-    bg.on('pointerdown', () => this.advanceDialogue());
+    const hint = this.add.text(W / 2 + 296, H - 92, '點任意處或按 Enter 繼續 ▶', { fontFamily: 'sans-serif', fontSize: '11px', color: '#8A7A6A' }).setOrigin(1, 0);
+    // X 關閉鈕（右上角）：隨時關閉、不觸發 onDone
+    // 注意：xC 本人必須 setScrollFactor(0)——Phaser 對 container 子物件的 hit test 用子物件自身 scrollFactor，
+    // 只靠 container 設定會讓命中座標被鏡頭捲動偏移、實機點不到（P1-2 探針實證；觸控鈕本人都有設才正常）。
+    const cx = W / 2 + 320 - 26, cy = H - 168 + 26;
+    this.dlgClosePos = { x: cx, y: cy };
+    const xC = this.add.circle(cx, cy, 17, 0xE2705F, 0.96).setStrokeStyle(2, 0xFFF9EE).setScrollFactor(0);
+    const xT = this.add.text(cx, cy - 1, '✕', { fontFamily: 'sans-serif', fontSize: '15px', fontStyle: 'bold', color: '#FFFFFF' }).setOrigin(0.5);
+    xC.setInteractive();
+    xC.on('pointerdown', () => this.closeDialogue());
+    this.dlgCloseBtn = xC;
+    c.add([bg, this.dlgName, this.dlgText, hint, xC, xT]);
     this.dlgBox = c;
     this.dialogue = null;
   }
-  startDialogue(name, lines, onDone) {
+  startDialogue(name, lines, onDone, npcId) {
     if (!this.dlgBox) this.buildDialogue();
-    this.dialogue = { name, lines, idx: 0, onDone };
+    this.dialogue = { name, lines, idx: 0, onDone, npcId: npcId || null };
+    this.dlgOpenedAt = this.time.now;
     this.dlgBox.setVisible(true);
     this.dlgName.setText(name);
     this.dlgText.setText(lines[0]);
+    if (this.npcPrompt) this.npcPrompt.setVisible(false);
     if (this.charge) { this.charge = null; this.chargeGfx.clear(); this.hideChargeArrow(); }
     this.player.vx = 0; this.player.vy = 0;
+  }
+  // 關閉對話（X 鈕／中途離開）：不觸發 onDone；同一 NPC 1.5 秒內不重觸發
+  closeDialogue() {
+    if (!this.dialogue) return;
+    const npcId = this.dialogue.npcId;
+    this.dialogue = null;
+    this.dlgBox.setVisible(false);
+    if (npcId) {
+      this.npcCooldown = this.npcCooldown || {};
+      this.npcCooldown[npcId] = this.time.now + 1500;
+    }
   }
   advanceDialogue() {
     if (!this.dialogue) return;
     this.dialogue.idx++;
     if (this.dialogue.idx >= this.dialogue.lines.length) {
       const cb = this.dialogue.onDone;
-      this.dialogue = null;
-      this.dlgBox.setVisible(false);
+      this.closeDialogue(); // 走完＝完成：同樣進冷卻，onDone 照常觸發
       if (cb) cb();
     } else {
       this.dlgText.setText(this.dialogue.lines[this.dialogue.idx]);
     }
   }
-  // 萊恩引導對話 → 接任務（reducer QUEST_ACCEPT）
+  // 萊恩引導對話 → 接任務（reducer QUEST_ACCEPT）；走完才觸發，X 中途關閉不接任務
   startGuideDialogue() {
     this.startDialogue('見習騎士・萊恩', [
       '嘿，新面孔！我是萊恩，見習騎士。看你一臉剛睡醒，先別急著跑遠。',
@@ -849,7 +953,15 @@ class PlazaScene extends Phaser.Scene {
     ], () => {
       const r = store.dispatch('QUEST_ACCEPT', { questId: 'windbell' });
       if (!r.rejected) { store.save(); this.refreshStatusUI(); }
-    });
+    }, 'knight');
+  }
+  // P1-2 修A：點 NPC/提示才開對話（冷卻中、任務已接/已完、對話進行中都不開）
+  tryTalkKnight() {
+    if (this.dialogue) return;
+    if (this.npcCooldown && this.time.now < (this.npcCooldown.knight || 0)) return;
+    const pl = store.player();
+    if (!pl || pl.quests.windbell !== 'not_started') return;
+    this.startGuideDialogue();
   }
   // 走到風鈴柱：送 QUEST_TRIGGER，成功 → 領獎＋完成演出
   tryCompleteWindbell() {
@@ -864,7 +976,7 @@ class PlazaScene extends Phaser.Scene {
       this.startDialogue('任務完成', [
         '聽到了吧？那是新章城跟你打招呼。接下來去找賣花女孩・小葵，她正缺人手呢。',
         '獲得 經驗值 +10、新手藥水 ×3'
-      ], () => this.refreshStatusUI());
+      ], () => this.refreshStatusUI(), 'windbell');
       this.refreshStatusUI();
       if (AUTOTEST) testLog.questDone = (testLog.questDone || 0) + 1;
       return c;
@@ -901,18 +1013,28 @@ class PlazaScene extends Phaser.Scene {
     const W = this.scale.width, H = this.scale.height;
     const mkBtn = (x, y, r, label, down, up) => {
       const c = this.add.circle(x, y, r, 0xFFF9EE, 0.82).setStrokeStyle(2, 0xB08968).setScrollFactor(0).setDepth(10001);
-      const t = this.add.text(x, y, label, { fontFamily: 'sans-serif', fontSize: '19px', color: '#5A4A5A', fontStyle: 'bold' }).setOrigin(0.5).setScrollFactor(0).setDepth(10002);
+      const t = this.add.text(x, y, label, { fontFamily: 'sans-serif', fontSize: r >= 50 ? '24px' : '20px', color: '#5A4A5A', fontStyle: 'bold' }).setOrigin(0.5).setScrollFactor(0).setDepth(10002);
       c.setInteractive();
+      c.btnRadius = r; // P1-2：供自動驗證量測
       c.on('pointerdown', () => down());
       if (up) { c.on('pointerup', () => up()); c.on('pointerout', () => up()); }
       ui.add([c, t]); return c;
     };
-    // v3.1：按鈕放大、離邊留白（聖元實機回報太小太貼邊）
-    mkBtn(W - 76, H - 118, 44, '射', () => { this.ensureAudio(); this.startCharge(); }, () => this.releaseShot());
-    mkBtn(W - 168, H - 66, 36, '坐', () => this.toggleSit());
-    mkBtn(W - 76, H - 224, 36, '擊', () => this.tryHurt());
+    // P1-2 修D：按鈕再放大（射 r=58、坐/擊 r=48），位置重排：右/下離邊 ≥18px、鈕間不重疊、不遮小地圖（右上 y≤174）與底部提示列
+    this.touchBtns = {
+      shoot: mkBtn(W - 78, H - 122, 58, '射', () => { this.ensureAudio(); this.startCharge(); }, () => this.releaseShot()),
+      sit: mkBtn(W - 196, H - 70, 48, '坐', () => this.toggleSit()),
+      hit: mkBtn(W - 78, H - 248, 48, '擊', () => this.tryHurt())
+    };
     this.input.on('pointerdown', p => {
       this.ensureAudio();
+      // P1-2 修A：對話中點任意處＝推進對話（X 鈕範圍交給 X 自己處理；開框 300ms 內的同一次點按不推進，避免點 NPC 開框順手跳句）
+      if (this.dialogue) {
+        const cp = this.dlgClosePos;
+        if (cp && Math.hypot(p.x - cp.x, p.y - cp.y) < 26) return;
+        if (this.time.now - (this.dlgOpenedAt || 0) > 300) this.advanceDialogue();
+        return;
+      }
       if (p.x < W * 0.45 && p.y > H * 0.4 && !this.joy.active) {
         this.joy = { active: true, id: p.id, bx: p.x, by: p.y, dx: 0, dy: 0 };
       }
@@ -929,13 +1051,17 @@ class PlazaScene extends Phaser.Scene {
   }
 
   bindInput() {
-    this.keys = this.input.keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,J,C,H,SPACE');
-    this.input.keyboard.on('keydown-J', () => { if (this.dialogue) { this.advanceDialogue(); return; } this.ensureAudio(); this.startCharge(); });
+    this.keys = this.input.keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,J,C,H,SPACE,ENTER');
+    // P0 J 鍵排修：原 keydown-J 一鍵兩用（對話中＝推進、平時＝蓄力），且 SPACE/C/H 在對話中
+    // 沒守衛——對話開著按空白會在框後蓄力放箭、按 C 會坐下。改：J 回歸純攻擊鍵（與野外一致），
+    // 對話推進只走「點擊任意處 / Enter」；對話中所有動作鍵一律不觸發。
+    this.input.keyboard.on('keydown-J', () => { if (this.dialogue) return; this.ensureAudio(); this.startCharge(); });
     this.input.keyboard.on('keyup-J', () => this.releaseShot());
-    this.input.keyboard.on('keydown-SPACE', () => { this.ensureAudio(); this.startCharge(); });
+    this.input.keyboard.on('keydown-ENTER', () => { if (this.dialogue) this.advanceDialogue(); });
+    this.input.keyboard.on('keydown-SPACE', () => { if (this.dialogue) return; this.ensureAudio(); this.startCharge(); });
     this.input.keyboard.on('keyup-SPACE', () => this.releaseShot());
-    this.input.keyboard.on('keydown-C', () => this.toggleSit());
-    this.input.keyboard.on('keydown-H', () => this.tryHurt());
+    this.input.keyboard.on('keydown-C', () => { if (this.dialogue) return; this.toggleSit(); });
+    this.input.keyboard.on('keydown-H', () => { if (this.dialogue) return; this.tryHurt(); });
   }
 
   toggleSit() {
@@ -1219,12 +1345,18 @@ class PlazaScene extends Phaser.Scene {
         }
       }
       const pl = store.player();
-      if (pl && !this.dialogue) {
-        // 萊恩引導：靠近且任務未接 → 開對話（autotest 不自動觸發，避免干擾移動測試；⑪ 改直接呼叫 startGuideDialogue）
-        if (!AUTOTEST && pl.quests.windbell === 'not_started' && this.npcKnight) {
+      // P1-2 修A：萊恩提示——靠近且任務未接且不在冷卻 → 只顯示「！點我聊聊」，不再自動開對話
+      if (this.npcPrompt) {
+        let showPrompt = false;
+        if (pl && !this.dialogue && pl.quests.windbell === 'not_started' && this.npcKnight
+          && !(this.npcCooldown && time < (this.npcCooldown.knight || 0))) {
           const [kgx, kgy] = worldToGrid(this.npcKnight.x, this.npcKnight.y - 14);
-          if (Math.max(Math.abs(pgx - kgx), Math.abs(pgy - kgy)) < 1.2) this.startGuideDialogue();
+          showPrompt = Math.max(Math.abs(pgx - kgx), Math.abs(pgy - kgy)) < 1.2;
         }
+        this.npcPrompt.setVisible(showPrompt);
+        if (showPrompt) this.npcPrompt.setY(this.npcPromptY + Math.sin(time / 300) * 3);
+      }
+      if (pl && !this.dialogue) {
         // 風鈴柱：任務進行中且進觸發半徑 → 完成
         if (pl.quests.windbell === 'active' && this.windbellPos) {
           const q = window.YY_TABLES.quests.windbell;
@@ -1252,7 +1384,8 @@ class PlazaScene extends Phaser.Scene {
       const pu = 1 + Math.sin(time / 280) * 0.07;
       this.playerRing.setPosition(p.x, p.y - 2).setDepth(p.y - 0.5).setScale(pu);
       this.playerRing.setAlpha(0.7 + 0.3 * Math.sin(time / 280));
-      this.playerLabel.setPosition(p.x, p.y - 146).setDepth(p.y + 4);
+      const headY = headTopY(this, p.sprite, p.y); // P0：名牌錨實際頭頂（姿勢/方向幀頭頂比例不同）
+      this.playerLabel.setPosition(p.x, headY - 10).setDepth(p.y + 4);
       let occluded = false;
       for (const o of this.obstacles) {
         const dy = o.y - p.y;
@@ -1263,7 +1396,7 @@ class PlazaScene extends Phaser.Scene {
         p.sprite.setAlpha(occluded ? 0.55 : 1);
         this.playerMarker.setVisible(occluded);
       }
-      if (occluded) this.playerMarker.setPosition(p.x, p.y - 166 + Math.sin(time / 200) * 3).setDepth(p.y + 5);
+      if (occluded) this.playerMarker.setPosition(p.x, headY - 36 + Math.sin(time / 200) * 3).setDepth(p.y + 5);
     }
     if (this.joy.active) {
       const jg = this.joyGfx; jg.clear();
@@ -1423,10 +1556,10 @@ class FieldScene extends Phaser.Scene {
     this.player.vx = 0; this.player.vy = 0; this.player.bobPhase = 0; this.player.lean = 0; this.player.stepSide = 1;
     this.setPoseF('idle');
     this.shootCd = 0; this.arrows = []; this.charge = null; this.freezeUntil = 0;
-    this.playerRing = this.add.ellipse(px, py - 2, 58, 21, 0xFFD76A, 0.13).setStrokeStyle(2.5, 0xFFD76A, 0.9);
+    this.playerRing = this.add.ellipse(px, py - 2, 62, 23, 0xFFD76A, 0.16).setStrokeStyle(4, 0xFFD76A, 0.95);
     this.playerLabel = this.add.text(px, py - 146, pl.name, {
-      fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#FFF6D8',
-      backgroundColor: 'rgba(70,58,90,0.62)', padding: { x: 6, y: 2 }
+      fontFamily: 'sans-serif', fontSize: '12px', fontStyle: 'bold', color: '#FFD76A',
+      backgroundColor: 'rgba(96,74,32,0.88)', padding: { x: 6, y: 2 }
     }).setOrigin(0.5, 1).setDepth(py + 4);
     this.playerMarker = this.add.text(px, py - 168, '▼', {
       fontFamily: 'sans-serif', fontSize: '14px', fontStyle: 'bold', color: '#FFD76A',
@@ -1586,7 +1719,8 @@ class FieldScene extends Phaser.Scene {
       const x = this.fisoX(view.viewGx, view.viewGy), y = this.fisoY(view.viewGx, view.viewGy);
       view.container.setPosition(x, y); view.container.setDepth(y);
       view.shadow.setPosition(x, y - 2).setDepth(y - 1);
-      view.label.setPosition(x, y - 96).setDepth(y + 4);
+      // P0：怪物名牌錨實際頭頂，且不壓 HP 條（血條在 y−92，名牌底緣不高於 y−98）
+      view.label.setPosition(x, Math.min(headTopY(this, view.sprite, y) - 6, y - 98)).setDepth(y + 4);
       const def = window.YY_TABLES.monsters[view.monsterId];
       view.bar.clear();
       if (m.hp < def.maxHp) {
@@ -1624,8 +1758,8 @@ class FieldScene extends Phaser.Scene {
       monsterPos: { gx: Math.round(view.viewGx * 100) / 100, gy: Math.round(view.viewGy * 100) / 100 }
     });
     if (r.rejected) {
-      if (r.rejected.reason === 'OUT_OF_RANGE') this.floatText(view.container.x, view.container.y - 100, '太遠了', '#FFFFFF', '13px');
-      else if (r.rejected.reason === 'TOO_CLOSE') this.floatText(view.container.x, view.container.y - 100, '太近了', '#FFFFFF', '13px');
+      if (r.rejected.reason === 'OUT_OF_RANGE') this.floatText(view.container.x, view.container.y - 100, '太遠了', '#FFFFFF', '16px');
+      else if (r.rejected.reason === 'TOO_CLOSE') this.floatText(view.container.x, view.container.y - 100, '太近了', '#FFFFFF', '16px');
       else if (r.rejected.reason === 'INSUFFICIENT_RESOURCE') this.floatText(this.player.x, this.player.y - 150, 'SP 不足', '#FFFFFF', '13px');
       return r;
     }
@@ -1733,9 +1867,15 @@ class FieldScene extends Phaser.Scene {
       ui.add(gr); return gr;
     };
     panel(10, 10, 252, 118);
-    const face = this.add.circle(38, 39, 19, 0xE8DAC8).setStrokeStyle(2, 0xC49A6C);
-    const hair = this.add.arc(38, 32, 19, 180, 360, false, 0xC49A6C);
-    ui.add([face, hair]);
+    // P1-2 修B：頭像同廣場（char_face 風射手頭像）
+    if (this.textures.exists('char_face')) {
+      this.faceImg = this.add.image(38, 39, 'char_face').setDisplaySize(42, 42);
+      ui.add(this.faceImg);
+    } else {
+      const face = this.add.circle(38, 39, 19, 0xE8DAC8).setStrokeStyle(2, 0xC49A6C);
+      const hair = this.add.arc(38, 32, 19, 180, 360, false, 0xC49A6C);
+      ui.add([face, hair]);
+    }
     this.nameText = this.add.text(64, 15, '', { fontFamily: 'sans-serif', fontSize: '13px', color: '#5A4A5A', fontStyle: 'bold' });
     this.hpBar = this.add.graphics(); this.spBar = this.add.graphics();
     this.baseBar = this.add.graphics(); this.jobBar = this.add.graphics();
@@ -1761,10 +1901,10 @@ class FieldScene extends Phaser.Scene {
       const k = this.add.text(sx + 34, this.scale.height - 20, keys[i], { fontFamily: 'sans-serif', fontSize: '9px', color: '#8A7A6A' }).setOrigin(0.5);
       ui.add([gr, t, k]);
     }
-    ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 太近/太遠打不到，拉開距離 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
+    ui.add(this.add.text(10, this.scale.height - 20, 'WASD/方向鍵 移動 ・ 按住 J/空白鍵 蓄力射箭 ・ 超出射程打不到，靠近一點 ・ 西側傳送點回城', { fontFamily: 'sans-serif', fontSize: '11px', color: '#FFFFFF', backgroundColor: 'rgba(60,50,80,0.45)', padding: { x: 6, y: 3 } }));
     this.fpsText = this.add.text(this.scale.width - 10, this.scale.height - 20, '', { fontFamily: 'monospace', fontSize: '11px', color: '#FFFFFF' }).setOrigin(1, 0);
     ui.add(this.fpsText);
-    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-1', { fontFamily: 'monospace', fontSize: '10px', color: 'rgba(255,255,255,0.75)' }).setOrigin(1, 0);
+    this.versionText = this.add.text(this.scale.width - 10, this.scale.height - 38, 'P1-2', { fontFamily: 'monospace', fontSize: '10px', color: 'rgba(255,255,255,0.75)' }).setOrigin(1, 0);
     ui.add(this.versionText);
     this.buildFieldTouch(ui);
     this.refreshFieldHUD();
@@ -1798,14 +1938,18 @@ class FieldScene extends Phaser.Scene {
     const W = this.scale.width, H = this.scale.height;
     const mkBtn = (x, y, r, label, down, up) => {
       const c = this.add.circle(x, y, r, 0xFFF9EE, 0.82).setStrokeStyle(2, 0xB08968).setScrollFactor(0).setDepth(10001);
-      const t = this.add.text(x, y, label, { fontFamily: 'sans-serif', fontSize: '19px', color: '#5A4A5A', fontStyle: 'bold' }).setOrigin(0.5).setScrollFactor(0).setDepth(10002);
+      const t = this.add.text(x, y, label, { fontFamily: 'sans-serif', fontSize: r >= 50 ? '24px' : '20px', color: '#5A4A5A', fontStyle: 'bold' }).setOrigin(0.5).setScrollFactor(0).setDepth(10002);
       c.setInteractive();
+      c.btnRadius = r; // P1-2：供自動驗證量測
       c.on('pointerdown', () => down());
       if (up) { c.on('pointerup', () => up()); c.on('pointerout', () => up()); }
       ui.add([c, t]); return c;
     };
-    mkBtn(W - 76, H - 118, 44, '射', () => { this.ensureAudio(); this.startChargeF(); }, () => this.releaseShotF());
-    mkBtn(W - 168, H - 66, 36, '坐', () => this.toggleSitF());
+    // P1-2 修D：同廣場放大規格（射 r=58、坐 r=48）
+    this.touchBtns = {
+      shoot: mkBtn(W - 78, H - 122, 58, '射', () => { this.ensureAudio(); this.startChargeF(); }, () => this.releaseShotF()),
+      sit: mkBtn(W - 196, H - 70, 48, '坐', () => this.toggleSitF())
+    };
     this.input.on('pointerdown', p => {
       this.ensureAudio();
       if (p.x < W * 0.45 && p.y > H * 0.4 && !this.joy.active) {
@@ -1824,6 +1968,7 @@ class FieldScene extends Phaser.Scene {
   }
   bindFieldInput() {
     this.keys = this.input.keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,J,C,SPACE');
+    // J 在野外同廣場：純攻擊鍵（P0 排修後對話推進不佔 J，兩場景語意一致）
     this.input.keyboard.on('keydown-J', () => { this.ensureAudio(); this.startChargeF(); });
     this.input.keyboard.on('keyup-J', () => this.releaseShotF());
     this.input.keyboard.on('keydown-SPACE', () => { this.ensureAudio(); this.startChargeF(); });
@@ -1913,9 +2058,10 @@ class FieldScene extends Phaser.Scene {
         cg.fillStyle(r >= 1 ? 0xFFC95E : 0x9AD67E, 1); cg.fillRoundedRect(p.x - 22, p.y - 137, 44 * r, 5, 2);
       }
       this.updateMonsters(dt);
-      // 箭矢
+      // 箭矢（P1-2：命中改線段掃掠判定——貼身時箭一幀步進約 17px，端點判定會跨過怪物中心漏判）
       for (const a of this.arrows) {
         if (a.dead) continue;
+        const px0 = a.x, py0 = a.y;
         a.x += a.vx * dt; a.y += a.vy * dt; a.dist += a.speed * dt;
         a.setDepth(a.y + 60);
         a.trailT += delta;
@@ -1928,7 +2074,10 @@ class FieldScene extends Phaser.Scene {
         for (const view of Object.values(this.monsterViews)) {
           const m = store.state.monsters[view.instanceId];
           if (!m || !m.alive || !view.container.visible) continue;
-          if (Math.hypot(a.x - view.container.x, a.y - (view.container.y - view.bodyY)) < 30) {
+          const cx = view.container.x, cy = view.container.y - view.bodyY;
+          const svx = a.x - px0, svy = a.y - py0;
+          const tt = Math.max(0, Math.min(1, ((cx - px0) * svx + (cy - py0) * svy) / ((svx * svx + svy * svy) || 1)));
+          if (Math.hypot(cx - (px0 + svx * tt), cy - (py0 + svy * tt)) < 30) {
             this.performAttack(view);
             a.dead = true; a.destroy(); hitDone = true; break;
           }
@@ -1962,7 +2111,8 @@ class FieldScene extends Phaser.Scene {
       const pu = 1 + Math.sin(time / 280) * 0.07;
       this.playerRing.setPosition(p.x, p.y - 2).setDepth(p.y - 0.5).setScale(pu);
       this.playerRing.setAlpha(0.7 + 0.3 * Math.sin(time / 280));
-      this.playerLabel.setPosition(p.x, p.y - 146).setDepth(p.y + 4);
+      const headY = headTopY(this, p.sprite, p.y); // P0：名牌錨實際頭頂（姿勢/方向幀頭頂比例不同）
+      this.playerLabel.setPosition(p.x, headY - 10).setDepth(p.y + 4);
       let occluded = false;
       for (const o of this.fObstacles) {
         const dy = o.y - p.y;
@@ -1973,7 +2123,7 @@ class FieldScene extends Phaser.Scene {
         p.sprite.setAlpha(occluded ? 0.55 : 1);
         this.playerMarker.setVisible(occluded);
       }
-      if (occluded) this.playerMarker.setPosition(p.x, p.y - 166 + Math.sin(time / 200) * 3).setDepth(p.y + 5);
+      if (occluded) this.playerMarker.setPosition(p.x, headY - 36 + Math.sin(time / 200) * 3).setDepth(p.y + 5);
     }
     if (this.joy && this.joy.active) {
       const jg = this.joyGfx; jg.clear();
@@ -2111,7 +2261,7 @@ function runAutotest(scene) {
       R.pass.profileUI = R.detail.profileUI.labelText === scene.profile.name
         && (R.detail.profileUI.panelName || '').indexOf(scene.profile.name) === 0
         && R.detail.profileUI.ringExists && R.detail.profileUI.markerExists
-        && R.detail.profileUI.versionText === 'P1-1' && ptrTotal >= 3;
+        && R.detail.profileUI.versionText === 'P1-2' && ptrTotal >= 3;
       // ⑩ P1 創角姓名驗證（v1.1 文案）：長度/空白/符號三類
       {
         const V = window.__YY_VALIDATE_NAME;
@@ -2127,6 +2277,47 @@ function runAutotest(scene) {
           && !cases.space.ok && cases.space.error === '名字裡不能有空格和特殊符號，換個寫法吧'
           && !cases.symbol.ok && cases.symbol.error === '名字裡不能有空格和特殊符號，換個寫法吧'
           && !cases.ctrl.ok && !cases.long.ok && cases.long.error === '名字要有 2–8 個字喔';
+      }
+      // ⑮ P1-2 對話指標路徑（DOM 合成指標事件走 Phaser 輸入管線，不直接呼叫 advance/close）：
+      // 靠近只顯示提示→點 NPC 開框→點任意處推進→X 中途關閉不接任務→1.5 秒冷卻不重開→冷卻後重開走完接任務
+      {
+        const canvas = scene.game.canvas;
+        const rect = canvas.getBoundingClientRect();
+        const tapGame = async (gx, gy) => {
+          const cx = rect.left + gx / 960 * rect.width, cy = rect.top + gy / 600 * rect.height;
+          canvas.dispatchEvent(new MouseEvent('mousedown', { clientX: cx, clientY: cy, bubbles: true, button: 0 }));
+          await wait(70);
+          canvas.dispatchEvent(new MouseEvent('mouseup', { clientX: cx, clientY: cy, bubbles: true, button: 0 }));
+          await wait(170);
+        };
+        const worldTap = async (wx, wy) => {
+          const cam = scene.cameras.main;
+          await tapGame(wx - cam.scrollX, wy - cam.scrollY);
+        };
+        const D = {};
+        p.setPosition(isoX(13, 11), isoY(13, 11) + 10); p.vx = 0; p.vy = 0;
+        await wait(500);
+        D.promptShown = !!(scene.npcPrompt && scene.npcPrompt.visible);
+        D.noAutoOpen = !scene.dialogue;
+        await worldTap(scene.npcKnight.x, scene.npcKnight.y - 50);
+        await wait(150);
+        D.openedByTap = !!scene.dialogue && scene.dialogue.idx === 0;
+        await tapGame(480, 110); // 點任意處（畫面上方空地）
+        D.advancedByAnywhereTap = !!scene.dialogue && scene.dialogue.idx === 1;
+        await tapGame(scene.dlgClosePos.x, scene.dlgClosePos.y); // X 關閉（路徑②）
+        await wait(120);
+        D.closedByX = !scene.dialogue;
+        D.noRewardOnX = store.player().quests.windbell === 'not_started';
+        await worldTap(scene.npcKnight.x, scene.npcKnight.y - 50); // 冷卻中重開（路徑③前半）
+        D.noRetriggerInCooldown = !scene.dialogue;
+        await wait(1750);
+        await worldTap(scene.npcKnight.x, scene.npcKnight.y - 50); // 冷卻後重開
+        D.reopenedAfterCooldown = !!scene.dialogue;
+        for (let i = 0; i < 4 && scene.dialogue; i++) await tapGame(480, 110); // 點任意處走完（路徑①）
+        D.completedByTaps = !scene.dialogue && store.player().quests.windbell === 'active';
+        R.detail.dialoguePointer = D;
+        R.pass.dialoguePointer = D.promptShown && D.noAutoOpen && D.openedByTap && D.advancedByAnywhereTap
+          && D.closedByX && D.noRewardOnX && D.noRetriggerInCooldown && D.reopenedAfterCooldown && D.completedByTaps;
       }
       // ⑪ P1 新手任務：萊恩對話→接任務→風鈴柱觸發完成→獎勵入帳且不重領
       {
@@ -2221,6 +2412,76 @@ function runAutotest(scene) {
         R.detail.saveTest = { saveOk, dupOk, oorOk, oorReason: oor.rejected ? oor.rejected.reason : null };
         R.pass.saveAndIdempotent = saveOk && dupOk && oorOk;
       }
+      // ⑯ P1-2 頭像：char_face 紋理存在且兩場景 HUD 頭像都用它（非空框佔位）
+      {
+        const fFace = fscene && fscene.faceImg ? fscene.faceImg.texture.key : null;
+        R.detail.avatar = { texExists: scene.textures.exists('char_face'), plazaFace: scene.faceImg ? scene.faceImg.texture.key : null, fieldFace: fFace };
+        R.pass.avatar = R.detail.avatar.texExists && R.detail.avatar.plazaFace === 'char_face' && fFace === 'char_face';
+      }
+      // ⑰ P1-2 野外觸控路徑：DOM 指標事件按住「射」鈕蓄力放開打怪（不直接呼叫攻擊/蓄力函式）＋貼身 0.7 格可打
+      if (fscene) {
+        const fs = fscene;
+        const canvas = scene.game.canvas;
+        const rect2 = canvas.getBoundingClientRect();
+        const btn = { x: 960 - 78, y: 600 - 122 };
+        const evAt = (type, gx, gy) => canvas.dispatchEvent(new MouseEvent(type, {
+          clientX: rect2.left + gx / 960 * rect2.width, clientY: rect2.top + gy / 600 * rect2.height, bubbles: true, button: 0
+        }));
+        const touchShot = async () => {
+          const pl = store.player(); // 續航補給（SP/箭矢經濟為下一包課題；本項驗觸控鏈路）
+          if (pl.sp < 20) pl.sp = pl.maxSp;
+          if (pl.arrows < 20) pl.arrows = 200;
+          evAt('mousedown', btn.x, btn.y);
+          await wait(950);
+          evAt('mouseup', btn.x, btn.y);
+          await wait(650);
+        };
+        const standWest = (v, dist, dyOff) => {
+          v.tx = v.viewGx; v.ty = v.viewGy; v.wanderT = 1e9;
+          const gx = Math.max(0.2, v.viewGx - dist), gy = Math.min(18.8, v.viewGy + dyOff);
+          fs.player.setPosition(fs.fisoX(gx, gy), fs.fisoY(gx, gy) + 10);
+          fs.player.dir = 'E'; fs.setPoseF('idle'); fs.player.vx = 0; fs.player.vy = 0;
+          store.dispatch('MOVE', { scene: 'windbell_field', gx: Math.round(gx * 100) / 100, gy: Math.round(gy * 100) / 100 });
+        };
+        const vA = Object.values(fs.monsterViews).find(v => store.state.monsters[v.instanceId].alive);
+        const hpA0 = store.state.monsters[vA.instanceId].hp;
+        standWest(vA, 3, 2.25);
+        await wait(150);
+        fs.shootCd = 0;
+        await touchShot();
+        const hpA1 = store.state.monsters[vA.instanceId].hp;
+        let killed = !store.state.monsters[vA.instanceId].alive;
+        for (let i = 0; i < 9 && !killed; i++) {
+          standWest(vA, 3, 2.25);
+          await touchShot();
+          killed = !store.state.monsters[vA.instanceId].alive;
+        }
+        const vB = Object.values(fs.monsterViews).find(v => store.state.monsters[v.instanceId].alive && v !== vA);
+        let closeDmg = false, hpB0 = null, hpB1 = null;
+        if (vB) {
+          hpB0 = store.state.monsters[vB.instanceId].hp;
+          standWest(vB, 0.7, 0);
+          await wait(150);
+          fs.shootCd = 0;
+          await touchShot();
+          hpB1 = store.state.monsters[vB.instanceId].hp;
+          closeDmg = hpB1 < hpB0;
+        }
+        R.detail.fieldTouch = { hpA0, hpA1, firstShotDmg: hpA1 < hpA0, killedByTouch: killed, hpB0, hpB1, closeDmg };
+        R.pass.fieldTouch = hpA1 < hpA0 && killed && closeDmg;
+      } else {
+        R.pass.fieldTouch = false; R.detail.fieldTouch = { skipped: 'no field scene' };
+      }
+      // ⑱ P1-2 按鈕尺寸：射 ≥56、坐/擊 ≥48（兩場景）
+      {
+        const tb = scene.touchBtns || {}, ftb = (fscene && fscene.touchBtns) || {};
+        const d = {
+          plazaShoot: tb.shoot && tb.shoot.btnRadius, plazaSit: tb.sit && tb.sit.btnRadius, plazaHit: tb.hit && tb.hit.btnRadius,
+          fieldShoot: ftb.shoot && ftb.shoot.btnRadius, fieldSit: ftb.sit && ftb.sit.btnRadius
+        };
+        R.detail.btnSizes = d;
+        R.pass.btnSizes = d.plazaShoot >= 56 && d.plazaSit >= 48 && d.plazaHit >= 48 && d.fieldShoot >= 56 && d.fieldSit >= 48;
+      }
       R.detail.fps = Math.round(scene.game.loop.actualFps);
     } catch (e) {
       R.pass.error = false; R.detail.error = String(e && e.stack || e);
@@ -2229,15 +2490,36 @@ function runAutotest(scene) {
   })();
 }
 
-const game = new Phaser.Game({
-  type: Phaser.CANVAS,
-  parent: 'game',
-  width: 960, height: 600,
-  backgroundColor: '#A9D19B',
-  scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
-  scene: [PlazaScene, FieldScene],
-  fps: { target: 60 }
-});
+// P0 載入防護（2027-01-02 波綠驗收退回）：新舊檔快取混用時舊 game.js/新 data 等組合會讓
+// state.js 讀到 undefined 的 jobs 直接崩潰、只剩純綠底。改：boot 前先驗相依，缺任何一張表/
+// 核心模組就不起 Phaser，改呼叫 HTML 的 __YY_LOAD_FAIL 顯示友善錯誤頁（重新載入/清除存檔）。
+const __yyMissing = [];
+if (!window.Phaser) __yyMissing.push('phaser.min.js');
+for (const k of ['maps', 'jobs', 'skills', 'monsters', 'drops', 'items', 'exp', 'quests']) {
+  if (!window.YY_TABLES || !window.YY_TABLES[k]) __yyMissing.push('data/' + k + '.js');
+}
+if (!window.YY_RNG) __yyMissing.push('core/rng.js');
+if (!window.YY_STATE) __yyMissing.push('core/state.js');
+if (!window.YY_CORE) __yyMissing.push('core/reducer.js');
+let game = null;
+if (__yyMissing.length) {
+  if (window.__YY_LOAD_FAIL) window.__YY_LOAD_FAIL('missing: ' + __yyMissing.join(', '));
+} else {
+  try {
+    game = new Phaser.Game({
+      type: Phaser.CANVAS,
+      parent: 'game',
+      width: 960, height: 600,
+      backgroundColor: '#A9D19B',
+      scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+      scene: [PlazaScene, FieldScene],
+      fps: { target: 60 }
+    });
+    if (window.__YY_MARK_BOOTED) window.__YY_MARK_BOOTED();
+  } catch (e) {
+    if (window.__YY_LOAD_FAIL) window.__YY_LOAD_FAIL('phaser-boot');
+  }
+}
 
 // v3.2：iOS 瀏覽器可視區變動時強制重算縮放，避免畫面被切掉（聖元實機回報）
 const __refreshScale = () => { try { game.scale.refresh(); } catch (e) {} };

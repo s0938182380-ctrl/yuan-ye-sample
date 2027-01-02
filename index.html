@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>原野新章 — P1 單機版（風鈴原野／雙軌經驗）</title>
+<title>原野新章 — P1-2 單機版（風鈴原野／雙軌經驗）</title>
 <style>
   html, body { margin:0; padding:0; background:#2e2a3a; height:100%; height:100dvh; overflow:hidden; }
   #game { position:fixed; inset:0; width:100%; height:100%; height:100dvh; }
@@ -36,19 +36,79 @@
   .yy-confirm-text { font-size:16px; color:#5A4A5A; line-height:1.7; margin-top:10px; }
   #autotest-results { position:absolute; left:0; top:0; background:#fff; color:#000; font:12px monospace; white-space:pre-wrap; max-width:90%; z-index:99; }
 </style>
+
+<script>
+/* P0 載入守衛（2027-01-02）：新舊檔快取混用/資料表載入失敗時，不再整頁崩潰剩純綠底——
+   改顯示友善錯誤頁（重新載入為主鈕並自動聚焦；清除存檔為次鈕、需二次確認）。
+   game.js boot 成功會呼叫 __YY_MARK_BOOTED；boot 前的 script 載入錯誤/執行錯誤/逾時都會導向錯誤頁。 */
+(function () {
+  var booted = false;
+  window.__YY_MARK_BOOTED = function () {
+    booted = true;
+    var el = document.getElementById('yy-error');
+    if (el) el.style.display = 'none';
+  };
+  window.__YY_LOAD_FAIL = function (reason) {
+    var el = document.getElementById('yy-error');
+    if (!el) { window.__YY_PENDING_FAIL = reason; return; }
+    el.style.display = 'flex';
+    var d = document.getElementById('yy-error-detail');
+    if (d && reason) d.textContent = '（錯誤代號：' + reason + '）';
+    var intro = document.getElementById('yy-intro');
+    if (intro) intro.style.display = 'none';
+    var rb = document.getElementById('yy-reload');
+    if (rb) rb.focus();
+  };
+  window.addEventListener('error', function (e) {
+    if (booted) return;
+    var t = e && e.target;
+    if (t && t.tagName === 'SCRIPT') { window.__YY_LOAD_FAIL('script-load'); return; }
+    if (e && e.message) window.__YY_LOAD_FAIL('boot-error');
+  }, true);
+  window.addEventListener('load', function () {
+    setTimeout(function () { if (!booted) window.__YY_LOAD_FAIL('boot-timeout'); }, 9000);
+  });
+  document.addEventListener('DOMContentLoaded', function () {
+    if (window.__YY_PENDING_FAIL) window.__YY_LOAD_FAIL(window.__YY_PENDING_FAIL);
+    var rb = document.getElementById('yy-reload');
+    var wb = document.getElementById('yy-wipe');
+    if (rb) rb.addEventListener('click', function () { location.reload(); });
+    if (wb) wb.addEventListener('click', function () {
+      if (wb.dataset.armed) {
+        try { localStorage.removeItem('yuan-ye-save-v1'); localStorage.removeItem('yuan-ye-profile'); } catch (e) {}
+        location.reload();
+      } else {
+        wb.dataset.armed = '1';
+        wb.textContent = '真的要清除嗎？再按一次確認';
+        setTimeout(function () { delete wb.dataset.armed; wb.textContent = '清除存檔'; }, 5000);
+      }
+    });
+  });
+})();
+</script>
 </head>
 <body>
+
+<div id="yy-error" style="display:none; position:fixed; inset:0; z-index:300; align-items:center; justify-content:center; background:linear-gradient(180deg, rgba(174,216,240,.97), rgba(246,238,214,.98)); font-family:sans-serif;">
+  <div class="yy-card">
+    <div class="yy-logo2">哎呀，風鈴的聲音斷掉了</div>
+    <div class="yy-confirm-text">遊戲資料沒有載完整，畫面才會停在這裡。<br>可能是網路不穩，也可能是瀏覽器存到了舊檔案、新舊版本混在一起。<br><br>先按「重新載入」試一次，通常就會恢復；<br>如果試了還是一樣，再用「清除存檔」重新開始——清除後舊角色會不見喔，要想清楚。</div>
+    <div class="yy-err" id="yy-error-detail"></div>
+    <button class="yy-btn" id="yy-reload">重新載入</button>
+    <button class="yy-btn yy-btn-sub" id="yy-wipe">清除存檔</button>
+  </div>
+</div>
 <div id="game"></div>
 <div id="yy-intro">
   <div class="yy-card" id="yy-title-card">
     <div class="yy-logo">原野新章</div>
     <div class="yy-sub">風鈴響起的地方</div>
     <button class="yy-btn" id="yy-continue" style="display:none">繼續旅程</button>
-    <button class="yy-btn" id="yy-start">開始冒險</button>
+    <button class="yy-btn yy-btn-sub" id="yy-start">新註冊</button>
   </div>
   <div class="yy-card" id="yy-confirm-card" style="display:none">
     <div class="yy-logo2">覆蓋舊紀錄？</div>
-    <div class="yy-confirm-text">已經有一段旅程了，新建會覆蓋掉舊紀錄，要繼續嗎？</div>
+    <div class="yy-confirm-text">已經有一段旅程了，用新角色註冊會覆蓋掉舊紀錄，要繼續嗎？</div>
     <button class="yy-btn" id="yy-overwrite">覆蓋重來</button>
     <button class="yy-btn yy-btn-sub" id="yy-keep">保留舊紀錄</button>
   </div>
@@ -68,20 +128,20 @@
   </div>
 </div>
 
-<script src="assets_data.js"></script>
-<script src="phaser.min.js"></script>
-<script src="data/maps.js"></script>
-<script src="data/jobs.js"></script>
-<script src="data/skills.js"></script>
-<script src="data/monsters.js"></script>
-<script src="data/drops.js"></script>
-<script src="data/items.js"></script>
-<script src="data/exp.js"></script>
-<script src="data/quests.js"></script>
-<script src="core/rng.js"></script>
-<script src="core/state.js"></script>
-<script src="core/reducer.js"></script>
-<script src="game.js"></script>
+<script src="assets_data.js?v=P1-2"></script>
+<script src="phaser.min.js?v=P1-2"></script>
+<script src="data/maps.js?v=P1-2"></script>
+<script src="data/jobs.js?v=P1-2"></script>
+<script src="data/skills.js?v=P1-2"></script>
+<script src="data/monsters.js?v=P1-2"></script>
+<script src="data/drops.js?v=P1-2"></script>
+<script src="data/items.js?v=P1-2"></script>
+<script src="data/exp.js?v=P1-2"></script>
+<script src="data/quests.js?v=P1-2"></script>
+<script src="core/rng.js?v=P1-2"></script>
+<script src="core/state.js?v=P1-2"></script>
+<script src="core/reducer.js?v=P1-2"></script>
+<script src="game.js?v=P1-2"></script>
 
 <button id="fsbtn" title="全螢幕" style="position:fixed;top:calc(10px + env(safe-area-inset-top));right:calc(10px + env(safe-area-inset-right));z-index:60;width:48px;height:48px;border-radius:50%;border:2px solid rgba(176,137,104,.9);background:rgba(255,249,238,.88);color:#5A4A5A;font-size:22px;line-height:1;cursor:pointer;">⛶</button>
 <div id="fstip" style="display:none;position:fixed;left:50%;bottom:12%;transform:translateX(-50%);z-index:61;background:rgba(40,34,54,.92);color:#fff;font:14px sans-serif;padding:10px 14px;border-radius:10px;max-width:86%;text-align:center;"></div>
@@ -100,8 +160,8 @@
 </script>
 
 <script>
-/* P1 創角流程（文案 v1.1・拾壹定稿）：
-   標題→（有存檔）繼續旅程／開始冒險先跳覆蓋確認→創角→進場。
+/* 入口流程（文案 v1.1・拾壹定稿；雙路徑為聖元 2027-01-02 改定）：
+   標題分兩路：有存檔→繼續旅程（帶角色名/等級）直接進場＋新註冊（創角送出時才跳覆蓋確認）；無存檔→只顯示新註冊。
    存檔 key `yuan-ye-save-v1`（{version, profile, state}），遊戲端 store 負責 state 存取；
    overlay 創角時只寫 profile（state 由遊戲端 boot 建立）。?skipintro=1 / ?autotest=1 略過。 */
 (function(){
@@ -145,17 +205,27 @@
     try { window.dispatchEvent(new CustomEvent('yy-profile', { detail: p })); } catch (e) {}
     intro.style.display = 'none';
   }
-  if (save) document.getElementById('yy-continue').style.display = '';
-  document.getElementById('yy-continue').addEventListener('click', function(){ enterGame(save.profile); });
+  // 雙路徑入口（聖元 2027-01-02 改定）：有存檔→「繼續旅程（角色名・等級）」主鈕直接續接＋「新註冊」次鈕；
+  // 無存檔→只顯示新註冊。新註冊走創角表單，送出時才跳覆蓋確認（不再一進門就被迫重走註冊）。
+  var contBtn = document.getElementById('yy-continue');
+  if (save) {
+    contBtn.style.display = '';
+    var lv = save.state && save.state.player ? save.state.player.baseLevel : null;
+    contBtn.textContent = '繼續旅程（' + save.profile.name + (lv ? '・Base Lv.' + lv : '') + '）';
+  }
+  contBtn.addEventListener('click', function(){ if (save) enterGame(save.profile); });
   document.getElementById('yy-start').addEventListener('click', function(){
-    if (save) { show(confirmCard); } // 已有存檔：先確認覆蓋（v1.1）
-    else { show(createCard); setTimeout(function(){ nameInput.focus(); }, 60); }
-  });
-  document.getElementById('yy-keep').addEventListener('click', function(){ show(titleCard); });
-  document.getElementById('yy-overwrite').addEventListener('click', function(){
-    try { localStorage.removeItem(KEY); } catch (e) {}
-    save = null; nameInput.value = ''; err.textContent = '';
     show(createCard); setTimeout(function(){ nameInput.focus(); }, 60);
+  });
+  var pendingProfile = null;
+  function commitCreate(p) {
+    try { localStorage.setItem(KEY, JSON.stringify({ version: 1, profile: p, state: null })); } catch (e) {}
+    save = { version: 1, profile: p, state: null };
+    enterGame(p);
+  }
+  document.getElementById('yy-keep').addEventListener('click', function(){ pendingProfile = null; show(titleCard); });
+  document.getElementById('yy-overwrite').addEventListener('click', function(){
+    if (pendingProfile) { var p = pendingProfile; pendingProfile = null; commitCreate(p); }
   });
   document.getElementById('yy-back').addEventListener('click', function(){ show(titleCard); });
   gM.addEventListener('click', function(){ setGender('M'); });
@@ -164,8 +234,8 @@
     var v = validateName(nameInput.value);
     if (!v.ok) { err.textContent = v.error; nameInput.focus(); return; }
     var profile = { name: v.name, gender: gender };
-    try { localStorage.setItem(KEY, JSON.stringify({ version: 1, profile: profile, state: null })); } catch (e) {}
-    enterGame(profile);
+    if (save) { pendingProfile = profile; show(confirmCard); return; } // 有舊存檔：送出前覆蓋確認
+    commitCreate(profile);
   });
   nameInput.addEventListener('keydown', function(e){ if (e.key === 'Enter') document.getElementById('yy-create').click(); });
 })();
